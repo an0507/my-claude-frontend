@@ -112,7 +112,10 @@ function selectCycleMessages(allMessages = [], nowDate = new Date()) {
   const cycleStartTs = getCycleStartTimestamp(nowDate);
   const inCycle = safeList.filter((msg) => {
     const ts = Number(msg?.timestamp);
-    return Number.isFinite(ts) && ts > 0 && ts >= cycleStartTs;
+    if (!Number.isFinite(ts) || ts <= 0) {
+      return true;
+    }
+    return ts >= cycleStartTs;
   });
 
   return inCycle.slice(-MAX_WINDOW_HISTORY_MESSAGES);
