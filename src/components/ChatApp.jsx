@@ -306,6 +306,38 @@ function splitMultiBubbles(text = '') {
     .filter(Boolean);
 }
 
+// 合并相邻同角色消息，确保发给上游 API 的 messages 严格遵循 user / assistant 交替顺序
+function mergeConsecutiveRoleMessages(apiMessages = []) {
+  const merged = [];
+  for (const msg of apiMessages) {
+    if (!msg || !msg.role) continue;
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === msg.role) {
+      if (typeof prev.content === 'string' && typeof msg.content === 'string') {
+        prev.content = `${prev.content}\n${msg.content}`.trim();
+      } else {
+        const prevArr = Array.isArray(prev.content)
+          ? prev.content
+          : prev.content
+          ? [{ type: 'text', text: String(prev.content) }]
+          : [];
+        const curArr = Array.isArray(msg.content)
+          ? msg.content
+          : msg.content
+          ? [{ type: 'text', text: String(msg.content) }]
+          : [];
+        prev.content = [...prevArr, ...curArr];
+      }
+      if (msg.image && !prev.image) {
+        prev.image = msg.image;
+      }
+    } else {
+      merged.push({ ...msg });
+    }
+  }
+  return merged;
+}
+
 function extractHistorySearchQuery(rawText = '') {
   const match = String(rawText || '').match(
     /\[\[\s*搜历史\s*:\s*([\s\S]*?)\s*\]\]/i
@@ -1008,19 +1040,21 @@ export default function ChatApp({ onBackHome }) {
   useEffect(() => {
     const cleanup = attachProactiveCalendarWatcher({
       getMessages: () =>
-        selectCycleMessages(messagesRef.current, new Date())
-          .filter(
-            (m) =>
-              !isMessageDeletedInMemory(m?.content, deletedMemoriesRef.current)
-          )
-          .map(({ role, content }) => ({
-            role,
-            content,
-          })),
+        mergeConsecutiveRoleMessages(
+          selectCycleMessages(messagesRef.current, new Date())
+            .filter(
+              (m) =>
+                !isMessageDeletedInMemory(m?.content, deletedMemoriesRef.current)
+            )
+            .map(({ role, content }) => ({
+              role,
+              content,
+            }))
+        ),
       getBaseSystemPrompt: () => buildStableSystemPrompt(),
       streamChatOnce: async (msgs, sys, onChunk) => {
         return await streamChatOnce({
-          messages: msgs,
+          messages: mergeConsecutiveRoleMessages(msgs),
           system: sys,
           model: selectedModelRef.current,
           maxTokens: currentLengthObjRef.current?.maxTokens || 1024,
@@ -1300,6 +1334,8 @@ export default function ChatApp({ onBackHome }) {
       }
     );
 
+    const normalizedApiMessages = mergeConsecutiveRoleMessages(baseApiMessages);
+
     const messagesWithPlaceholder = [
       ...nextMessages,
       {
@@ -1321,7 +1357,7 @@ export default function ChatApp({ onBackHome }) {
     let activeChannel = '';
 
     try {
-      let currentApiMessages = [...baseApiMessages];
+      let currentApiMessages = [...normalizedApiMessages];
       let rounds = 0;
       let firstPartText = '';
       let finalCombinedText = '';
@@ -1408,8 +1444,8 @@ export default function ChatApp({ onBackHome }) {
         firstPartText = cleanReply;
         updateLastAssistantContent(firstPartText, activeChannel);
 
-        currentApiMessages = [
-          ...baseApiMessages,
+        currentApiMessages = mergeConsecutiveRoleMessages([
+          ...normalizedApiMessages,
           { role: 'assistant', content: rawReply },
           {
             role: 'user',
@@ -1417,7 +1453,7 @@ export default function ChatApp({ onBackHome }) {
               '\n\n'
             )}\n\n（以上是你刚主动查阅/操作的结果，请自然接着回应我，不要再输出方括号指令。）`,
           },
-        ];
+        ]);
       }
 
       const bubbles = splitMultiBubbles(finalCombinedText);
