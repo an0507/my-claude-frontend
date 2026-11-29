@@ -59,7 +59,6 @@ function loadImageElement(src) {
   });
 }
 
-// 压缩图片并转为 base64，控制体积与视觉 token 消耗
 async function compressImageFile(file) {
   const rawDataUrl = await readFileAsDataUrl(file);
   const img = await loadImageElement(rawDataUrl);
@@ -635,7 +634,6 @@ export default function ChatApp({ onBackHome }) {
   const [loading, setLoading] = useState(false);
   const [backupNotice, setBackupNotice] = useState('');
 
-  // 心动语录面板
   const [quotesModalOpen, setQuotesModalOpen] = useState(false);
   const [quotesContent, setQuotesContent] = useState('');
   const [quotesLoading, setQuotesLoading] = useState(false);
@@ -646,7 +644,6 @@ export default function ChatApp({ onBackHome }) {
   const [editTargetQuote, setEditTargetQuote] = useState('');
   const [editNewQuote, setEditNewQuote] = useState('');
 
-  // 记忆条管理面板（可查看/搜索/手动新增/修改/删除）
   const [memoryModalOpen, setMemoryModalOpen] = useState(false);
   const [memoryNotesList, setMemoryNotesList] = useState([]);
   const [memoryLoading, setMemoryLoading] = useState(false);
@@ -1201,7 +1198,7 @@ export default function ChatApp({ onBackHome }) {
       if (lastIndex >= 0 && updated[lastIndex].role === 'assistant') {
         updated[lastIndex] = {
           ...updated[lastIndex],
-          content,
+          ...(typeof content === 'string' ? { content } : {}),
           ...(channelName ? { channelName } : {}),
         };
       }
@@ -1212,7 +1209,9 @@ export default function ChatApp({ onBackHome }) {
   async function sendMessage() {
     const cleanText = input.trim();
     const pendingImage = draftImage;
-    if ((!cleanText && !pendingImage) || loading || imageProcessing) return;
+    if ((!cleanText && !pendingImage) || loadingRef.current || imageProcessing) {
+      return;
+    }
 
     setMenuOpen(false);
     setLengthMenuOpen(false);
@@ -1222,6 +1221,8 @@ export default function ChatApp({ onBackHome }) {
 
     const nowTs = Date.now();
     const nowDate = new Date(nowTs);
+    const latestHistory = toSafeArray(messagesRef.current);
+
     const userMessage = {
       role: 'user',
       content: cleanText,
@@ -1236,15 +1237,16 @@ export default function ChatApp({ onBackHome }) {
         : {}),
       timestamp: nowTs,
     };
-    const nextMessages = [...safeMessages, userMessage];
+
+    const nextMessages = [...latestHistory, userMessage];
 
     const systemPromptText = buildStableSystemPrompt();
     const dynamicContext = buildDynamicTurnContext({
       currentMessages: nextMessages,
-      deletedMemories,
-      selectedModel,
-      responseLength: currentLengthObj.label,
-      hasBackupSnapshot: Boolean(backupSnapshot),
+      deletedMemories: deletedMemoriesRef.current,
+      selectedModel: selectedModelRef.current,
+      responseLength: currentLengthObjRef.current?.label || currentLengthObj.label,
+      hasBackupSnapshot: Boolean(backupSnapshotRef.current),
       nowDate,
     });
 
@@ -1252,7 +1254,7 @@ export default function ChatApp({ onBackHome }) {
     const filteredApiMessages = cycleMessages.filter(
       (m, idx) =>
         idx === cycleMessages.length - 1 ||
-        !isMessageDeletedInMemory(m?.content, deletedMemories)
+        !isMessageDeletedInMemory(m?.content, deletedMemoriesRef.current)
     );
 
     const baseApiMessages = filteredApiMessages.map(
@@ -1295,7 +1297,7 @@ export default function ChatApp({ onBackHome }) {
       }
     );
 
-    setMessages([
+    const messagesWithPlaceholder = [
       ...nextMessages,
       {
         role: 'assistant',
@@ -1304,10 +1306,14 @@ export default function ChatApp({ onBackHome }) {
         channelName: '',
         timestamp: nowTs,
       },
-    ]);
+    ];
+
+    messagesRef.current = messagesWithPlaceholder;
+    setMessages(messagesWithPlaceholder);
     setInput('');
     setDraftImage(null);
     setLoading(true);
+    loadingRef.current = true;
 
     let activeChannel = '';
 
@@ -1324,9 +1330,9 @@ export default function ChatApp({ onBackHome }) {
         await streamChatOnce({
           messages: currentApiMessages,
           system: systemPromptText,
-          model: selectedModel,
-          maxTokens: currentLengthObj.maxTokens,
-          deletedMemories,
+          model: selectedModelRef.current,
+          maxTokens: currentLengthObjRef.current?.maxTokens || 1024,
+          deletedMemories: deletedMemoriesRef.current,
           onChannel: (ch) => {
             activeChannel = ch;
             updateLastAssistantContent(undefined, ch);
@@ -1400,7 +1406,7 @@ export default function ChatApp({ onBackHome }) {
         updateLastAssistantContent(firstPartText, activeChannel);
 
         currentApiMessages = [
-          ...currentApiMessages,
+          ...baseApiMessages,
           { role: 'assistant', content: rawReply },
           {
             role: 'user',
@@ -1437,6 +1443,7 @@ export default function ChatApp({ onBackHome }) {
     }
 
     setLoading(false);
+    loadingRef.current = false;
   }
 
   const isDisabledAction = loading || safeMessages.length === 0;
