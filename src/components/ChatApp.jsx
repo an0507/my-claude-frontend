@@ -367,6 +367,13 @@ function stripMemoryControlTokens(rawText = '') {
     .trim();
 }
 
+function extractQuoteSearchQuery(rawText = '') {
+  const match = String(rawText || '').match(
+    /\[\[\s*搜语录\s*:\s*([\s\S]*?)\s*\]\]/i
+  );
+  return match ? match[1].trim() : '';
+}
+
 function stripQuoteControlTokens(rawText = '') {
   return String(rawText || '')
     .replace(
@@ -399,6 +406,41 @@ function cleanDisplayReplyText(rawText = '') {
       stripDiaryControlTokens(stripMemoryControlTokens(rawText))
     )
   );
+}
+
+async function runBackendQuoteSearch(queryStr) {
+  const q = String(queryStr || '').trim();
+  if (!q) return '';
+  try {
+    const resp = await fetch(`${BACKEND_URL}/api/love-quotes`);
+    const data = await resp.json();
+    if (!resp.ok || data.error) {
+      return `【语录检索失败】${data.error || '网络异常'}`;
+    }
+    const content = String(data.content || '');
+    const lines = content
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const terms = q
+      .split(/[,，、|/|\s]+/)
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    const matched =
+      q === '全部' || q === '最近' || q === 'all'
+        ? lines.slice(-20)
+        : lines.filter((line) =>
+            terms.some((t) => line.toLowerCase().includes(t))
+          );
+    if (matched.length === 0) {
+      return `【心动语录检索结果（关键词：${q}）】\n未找到匹配语录。`;
+    }
+    return `【心动语录检索结果（关键词：${q}）】\n${matched
+      .slice(-20)
+      .join('\n')}`;
+  } catch (err) {
+    return `【语录检索失败】${err.message || '网络异常'}`;
+  }
 }
 
 function runLocalDiarySearch(queryStr = '', limit = 4) {
@@ -1417,6 +1459,7 @@ export default function ChatApp({ onBackHome }) {
         const memQuery = extractMemorySearchQuery(rawReply);
         const historyQuery = extractHistorySearchQuery(rawReply);
         const diaryQuery = extractDiarySearchQuery(rawReply);
+        const quoteQuery = extractQuoteSearchQuery(rawReply);
         const cleanReply = cleanDisplayReplyText(
           stripCalendarControlTokens(rawReply)
         );
@@ -1448,6 +1491,12 @@ export default function ChatApp({ onBackHome }) {
             feedbackParts.push(diaryResult);
           }
         }
+        if (quoteQuery && rounds < 2) {
+          const quoteResult = await runBackendQuoteSearch(quoteQuery);
+          if (quoteResult) {
+            feedbackParts.push(quoteResult);
+          }
+        }
 
         if (feedbackParts.length === 0 || rounds >= 2) {
           finalCombinedText =
@@ -1473,7 +1522,10 @@ export default function ChatApp({ onBackHome }) {
       }
 
       const bubbles = splitMultiBubbles(finalCombinedText);
-      const firstBubble = bubbles[0] ?? '';
+      const firstBubble =
+        bubbles[0] ||
+        finalCombinedText ||
+        '（刚刚信号卡了一下，没发出字，再跟我说一句？）';
       const restBubbles = bubbles.slice(1);
 
       updateLastAssistantContent(firstBubble, activeChannel);
