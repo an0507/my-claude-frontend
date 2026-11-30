@@ -367,6 +367,18 @@ function stripMemoryControlTokens(rawText = '') {
     .trim();
 }
 
+function stripQuoteControlTokens(rawText = '') {
+  return String(rawText || '')
+    .replace(
+      /\[\[\s*(?:记|改|删|重写)顾青语录(?:\|[^:\]]+)?\s*:[\s\S]*?\]\]/gi,
+      ''
+    )
+    .replace(/\[\[\s*(?:记|改|删|重写)顾青语录(?:\|[^\]]*)?$/gi, '')
+    .replace(/\[\[\s*搜语录\s*:[\s\S]*?\]\]/gi, '')
+    .replace(/\[\[\s*搜语录(?:\s*:[^\]]*)?$/gi, '')
+    .trim();
+}
+
 function extractDiarySearchQuery(rawText = '') {
   const match = String(rawText || '').match(
     /\[\[\s*搜日记\s*:\s*([\s\S]*?)\s*\]\]/i
@@ -379,6 +391,14 @@ function stripDiaryControlTokens(rawText = '') {
     .replace(/\[\[\s*搜日记\s*:[\s\S]*?\]\]/gi, '')
     .replace(/\[\[\s*搜日记(?:\|[^\]]*)?$/gi, '')
     .trim();
+}
+
+function cleanDisplayReplyText(rawText = '') {
+  return stripQuoteControlTokens(
+    stripHistoryControlTokens(
+      stripDiaryControlTokens(stripMemoryControlTokens(rawText))
+    )
+  );
 }
 
 function runLocalDiarySearch(queryStr = '', limit = 4) {
@@ -1068,9 +1088,7 @@ export default function ChatApp({ onBackHome }) {
           MODEL_OPTIONS.find((m) => m.id === selectedModelRef.current) ||
           MODEL_OPTIONS[0]
         ).label;
-        const cleanedText = stripHistoryControlTokens(
-          stripDiaryControlTokens(stripMemoryControlTokens(text))
-        );
+        const cleanedText = cleanDisplayReplyText(text);
         const bubbles = splitMultiBubbles(cleanedText);
         const list =
           bubbles.length > 0
@@ -1380,7 +1398,7 @@ export default function ChatApp({ onBackHome }) {
             rawReply = accumulated;
             const safePreview = accumulated
               .replace(
-                /\[\[(?:查日历|记日历事件|搜记忆|搜历史|搜日记|记记忆|改记忆|删记忆):[\s\S]*$/i,
+                /\[\[(?:查日历|记日历事件|搜记忆|搜历史|搜日记|搜语录|记记忆|改记忆|删记忆|记顾青语录|改顾青语录|删顾青语录|重写顾青语录):[\s\S]*$/i,
                 ''
               )
               .replace(/\[\[\s*(?:记|改|删)记忆\|[\s\S]*$/i, '')
@@ -1399,10 +1417,8 @@ export default function ChatApp({ onBackHome }) {
         const memQuery = extractMemorySearchQuery(rawReply);
         const historyQuery = extractHistorySearchQuery(rawReply);
         const diaryQuery = extractDiarySearchQuery(rawReply);
-        const cleanReply = stripHistoryControlTokens(
-          stripDiaryControlTokens(
-            stripMemoryControlTokens(stripCalendarControlTokens(rawReply))
-          )
+        const cleanReply = cleanDisplayReplyText(
+          stripCalendarControlTokens(rawReply)
         );
 
         const feedbackParts = [];
@@ -1624,6 +1640,7 @@ export default function ChatApp({ onBackHome }) {
             {selectMode ? '取消删选' : '删记录'}
           </button>
           <button
+            type="button"
             onClick={handleExportMessages}
             disabled={isDisabledAction}
             style={{
@@ -1978,6 +1995,7 @@ export default function ChatApp({ onBackHome }) {
             placeholder={draftImage ? '补充一句想说的话（可空）…' : '输入消息…'}
           />
           <button
+            type="button"
             onClick={sendMessage}
             disabled={!canSend}
             style={{
