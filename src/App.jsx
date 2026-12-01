@@ -2,6 +2,7 @@ import { useState } from 'react';
 import CalendarApp from './components/CalendarApp';
 import ChatApp from './components/ChatApp';
 import DiaryApp from './components/DiaryApp';
+import DogJournalApp from './components/DogJournalApp';
 import PhoneHome from './components/PhoneHome';
 import { useAutoDiaryScheduler } from './hooks/useAutoDiaryScheduler';
 
@@ -25,6 +26,8 @@ export default function App() {
     content = <DiaryApp onBackHome={handleBackHome} />;
   } else if (activeApp === 'calendar') {
     content = <CalendarApp onBackHome={handleBackHome} />;
+  } else if (activeApp === 'dog-journal') {
+    content = <DogJournalApp onBackHome={handleBackHome} />;
   } else {
     content = <ChatApp onBackHome={handleBackHome} />;
   }
