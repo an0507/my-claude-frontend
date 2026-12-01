@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { BACKEND_URL } from '../constants/chatConfig';
 import { readStorageJSON, writeStorageJSON } from '../utils/storage';
 
 const DOG_JOURNAL_STORAGE_KEY = 'dog_journal_entries_v1';
@@ -38,6 +39,65 @@ export default function DogJournalApp({ onBackHome }) {
     writeStorageJSON(DOG_JOURNAL_STORAGE_KEY, entries);
   }, [entries]);
 
+  // 首次进入时若本地为空，尝试从后端拉取恢复；若本地有内容且后端为空则顺手同步一次
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const resp = await fetch(`${BACKEND_URL}/api/dog-journal`);
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const remoteEntries = Array.isArray(data?.entries) ? data.entries : [];
+        if (cancelled) return;
+
+        const localEntries = readStorageJSON(DOG_JOURNAL_STORAGE_KEY, []);
+        if (remoteEntries.length > 0 && localEntries.length === 0) {
+          setEntries(remoteEntries);
+          setSelectedId(remoteEntries[0]?.id || null);
+          writeStorageJSON(DOG_JOURNAL_STORAGE_KEY, remoteEntries);
+          setStatusMsg('已从后端恢复小狗手记');
+        } else if (remoteEntries.length === 0 && localEntries.length > 0) {
+          await fetch(`${BACKEND_URL}/api/dog-journal`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'sync', entries: localEntries }),
+          });
+        }
+      } catch {
+        // 离线或后端未就绪时静默走本地
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function postJournalMutation(payload, fallbackSuccessMsg) {
+    try {
+      const resp = await fetch(`${BACKEND_URL}/api/dog-journal`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (!resp.ok || data.error) {
+        setStatusMsg(`${fallbackSuccessMsg}（后端暂未同步：${data.error || '网络异常'}）`);
+        return;
+      }
+      if (Array.isArray(data.entries)) {
+        setEntries(data.entries);
+        writeStorageJSON(DOG_JOURNAL_STORAGE_KEY, data.entries);
+      }
+      setStatusMsg(
+        data.githubSynced
+          ? `${fallbackSuccessMsg}（已同步后端与 GitHub）`
+          : `${fallbackSuccessMsg}（已同步后端）`
+      );
+    } catch {
+      setStatusMsg(`${fallbackSuccessMsg}（已存本地，稍后联网可再同步）`);
+    }
+  }
+
   const activeEntry =
     entries.find((item) => item.id === selectedId) || entries[0] || null;
 
@@ -57,7 +117,7 @@ export default function DogJournalApp({ onBackHome }) {
     setStatusMsg('正在编辑这条手记');
   }
 
-  function handleSaveEntry(e) {
+  async function handleSaveEntry(e) {
     e.preventDefault();
     const cleanContent = contentDraft.trim();
     if (!cleanContent) return;
@@ -67,22 +127,25 @@ export default function DogJournalApp({ onBackHome }) {
     const nowStamp = formatStamp(new Date());
 
     if (editingId) {
-      setEntries((prev) =>
-        prev.map((item) =>
-          item.id === editingId
-            ? {
-                ...item,
-                date: cleanDate,
-                title: cleanTitle,
-                content: cleanContent,
-                updatedAt: nowStamp,
-              }
-            : item
-        )
+      const existingItem = entries.find((item) => item.id === editingId);
+      const updatedItem = {
+        ...(existingItem || {}),
+        id: editingId,
+        date: cleanDate,
+        title: cleanTitle,
+        content: cleanContent,
+        updatedAt: nowStamp,
+      };
+      const nextList = entries.map((item) =>
+        item.id === editingId ? updatedItem : item
       );
+      setEntries(nextList);
       setSelectedId(editingId);
-      setStatusMsg('已更新小狗手记（仅本地保存，不影响日常缓存）');
       resetForm();
+      await postJournalMutation(
+        { action: 'upsert', entry: updatedItem },
+        '已更新小狗手记'
+      );
       return;
     }
 
@@ -95,13 +158,17 @@ export default function DogJournalApp({ onBackHome }) {
       updatedAt: nowStamp,
     };
 
-    setEntries((prev) => [newItem, ...prev]);
+    const nextList = [newItem, ...entries];
+    setEntries(nextList);
     setSelectedId(newItem.id);
-    setStatusMsg('已写进小狗手记（偶尔写写，稳稳命中缓存）');
     resetForm();
+    await postJournalMutation(
+      { action: 'upsert', entry: newItem },
+      '已写进小狗手记'
+    );
   }
 
-  function handleDeleteEntry(id) {
+  async function handleDeleteEntry(id) {
     if (!id) return;
     const nextList = entries.filter((item) => item.id !== id);
     setEntries(nextList);
@@ -111,7 +178,7 @@ export default function DogJournalApp({ onBackHome }) {
     if (editingId === id) {
       resetForm();
     }
-    setStatusMsg('已删除该条手记');
+    await postJournalMutation({ action: 'delete', id }, '已删除该条手记');
   }
 
   return (
@@ -196,7 +263,7 @@ export default function DogJournalApp({ onBackHome }) {
           borderBottom: '1px solid #fce4ec',
         }}
       >
-        自留手记（共 {entries.length} 条）· 平时不自动注入对话，稳稳命中缓存
+        自留手记（共 {entries.length} 条）· 同步后端不常驻上下文，稳稳命中缓存
       </div>
 
       {statusMsg && (
