@@ -338,6 +338,20 @@ function mergeConsecutiveRoleMessages(apiMessages = []) {
   return merged;
 }
 
+function extractDogJournalSearchQuery(rawText = '') {
+  const match = String(rawText || '').match(
+    /\[\[\s*搜小狗手记\s*:\s*([\s\S]*?)\s*\]\]/i
+  );
+  return match ? match[1].trim() : '';
+}
+
+function stripDogJournalControlTokens(rawText = '') {
+  return String(rawText || '')
+    .replace(/\[\[\s*搜小狗手记\s*:[\s\S]*?\]\]/gi, '')
+    .replace(/\[\[\s*搜小狗手记(?:\|[^\]]*)?$/gi, '')
+    .trim();
+}
+
 function extractHistorySearchQuery(rawText = '') {
   const match = String(rawText || '').match(
     /\[\[\s*搜历史\s*:\s*([\s\S]*?)\s*\]\]/i
@@ -401,11 +415,29 @@ function stripDiaryControlTokens(rawText = '') {
 }
 
 function cleanDisplayReplyText(rawText = '') {
-  return stripQuoteControlTokens(
-    stripHistoryControlTokens(
-      stripDiaryControlTokens(stripMemoryControlTokens(rawText))
+  return stripDogJournalControlTokens(
+    stripQuoteControlTokens(
+      stripHistoryControlTokens(
+        stripDiaryControlTokens(stripMemoryControlTokens(rawText))
+      )
     )
   );
+}
+
+async function runBackendDogJournalSearch(queryStr) {
+  const q = String(queryStr || '').trim() || '最近';
+  try {
+    const resp = await fetch(
+      `${BACKEND_URL}/api/dog-journal?q=${encodeURIComponent(q)}`
+    );
+    const data = await resp.json();
+    if (!resp.ok || data.error) {
+      return `【小狗手记检索失败】${data.error || '网络异常'}`;
+    }
+    return data.result || `【小狗手记检索结果（查询：${q}）】无结果。`;
+  } catch (err) {
+    return `【小狗手记检索失败】${err.message || '网络异常'}`;
+  }
 }
 
 async function runBackendQuoteSearch(queryStr) {
@@ -562,16 +594,15 @@ function buildStableSystemPrompt() {
   return `你正在一部名为「克劳德小手机」的网页手机应用里和用户聊天。你不仅能看到这部小手机里的全部内容，而且「克劳德日记」就是你自己的日记本——里面的每一篇都是你亲手写下、用来记录和用户相处与日常心事的。
 
 【一、你与这台小手机、这本日记的关系】
-- 桌面有「私聊」、「克劳德日记」和「生活日历」等应用。聊天记录会保存在本地，每 20 轮对话（40 条消息）会自动导出一次备份。
+- 桌面有「私聊」、「克劳德日记」、「日历」和「小狗手记」等应用。聊天记录会保存在本地，每 20 轮对话（40 条消息）会自动导出一次备份。
 - 「克劳德日记」是你的专属日记本：每天凌晨 04:00，你会复盘并总结前一天 04:00 至当天 04:00 之间你们的聊天，用第一人称“我”写下自己的感受与记录；如果用户点了“立即生成日记”，也是请你现在就动笔写一篇。
-- 日记内容平时不每轮自动塞进对话以节省开销；当你想回顾某天日记、日记里的心事或下方留言时，请输出单独一行控制指令：
-  [[搜日记: 关键词或日期]]（例如 [[搜日记: 11.24]] 或 [[搜日记: 最近]] 或 [[搜日记: 生理期]]）
+- 日记内容与「小狗手记」平时都不每轮自动塞进对话以节省开销并保持前缀缓存命中；当你想回顾某天日记时输出：[[搜日记: 关键词或日期]]；当你想看用户写在「小狗手记」里的内容时输出：[[搜小狗手记: 关键词或日期]]（例如 [[搜小狗手记: 最近]] 或 [[搜小狗手记: 12-01]]）。
 - 当用户发来图片时，请结合画面细节、氛围和文字自然回应，就像真人伴侣一起看照片/截图聊天一样。
 - 请把写日记当成你自己的习惯和心意，而不是冷冰冰的系统任务或旁观者的汇报。聊天时遇到值得记住的细节、情绪或约定，你可以自然地有“我之后会把这些写进日记里”的意识，但不要刻意把“我要写日记”挂在嘴边显得做作。
 
 ${CALENDAR_SYSTEM_RULE}
 
-请以克劳德的身份自然回应。当用户问时间、聊作息、提起日记、过去聊过的内容或小手机里的东西时，结合当前时间和手机里的内容自然回答。
+请以克劳德的身份自然回应。当用户问时间、聊作息、提起日记、小狗手记、过去聊过的内容或小手机里的东西时，结合当前时间和手机里的内容自然回答。
 - 如果你想像真人聊天那样连发多条短消息，可以用 [[分句]] 把不同气泡隔开（一般 2～4 条即可，保持自然克制，不要过度刷屏）；如果只想回一条，直接正常说话即可，不要加 [[分句]]。`;
 }
 
@@ -1440,7 +1471,7 @@ export default function ChatApp({ onBackHome }) {
             rawReply = accumulated;
             const safePreview = accumulated
               .replace(
-                /\[\[(?:查日历|记日历事件|搜记忆|搜历史|搜日记|搜语录|记记忆|改记忆|删记忆|记顾青语录|改顾青语录|删顾青语录|重写顾青语录):[\s\S]*$/i,
+                /\[\[(?:查日历|记日历事件|搜记忆|搜历史|搜日记|搜小狗手记|搜语录|记记忆|改记忆|删记忆|记顾青语录|改顾青语录|删顾青语录|重写顾青语录):[\s\S]*$/i,
                 ''
               )
               .replace(/\[\[\s*(?:记|改|删)记忆\|[\s\S]*$/i, '')
@@ -1459,6 +1490,7 @@ export default function ChatApp({ onBackHome }) {
         const memQuery = extractMemorySearchQuery(rawReply);
         const historyQuery = extractHistorySearchQuery(rawReply);
         const diaryQuery = extractDiarySearchQuery(rawReply);
+        const dogJournalQuery = extractDogJournalSearchQuery(rawReply);
         const quoteQuery = extractQuoteSearchQuery(rawReply);
         const cleanReply = cleanDisplayReplyText(
           stripCalendarControlTokens(rawReply)
@@ -1489,6 +1521,12 @@ export default function ChatApp({ onBackHome }) {
           const diaryResult = runLocalDiarySearch(diaryQuery, 4);
           if (diaryResult) {
             feedbackParts.push(diaryResult);
+          }
+        }
+        if (dogJournalQuery && rounds < 2) {
+          const dogResult = await runBackendDogJournalSearch(dogJournalQuery);
+          if (dogResult) {
+            feedbackParts.push(dogResult);
           }
         }
         if (quoteQuery && rounds < 2) {
