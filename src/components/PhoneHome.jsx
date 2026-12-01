@@ -21,6 +21,29 @@ function CalendarLineIcon({ size = 26, color = '#ffffff' }) {
   );
 }
 
+function DogJournalLineIcon({ size = 26, color = '#ffffff' }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={color}
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M5 4h11a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5z" />
+      <line x1="5" y1="8" x2="3" y2="8" />
+      <line x1="5" y1="12" x2="3" y2="12" />
+      <line x1="5" y1="16" x2="3" y2="16" />
+      <circle cx="10.5" cy="11.5" r="0.8" fill={color} stroke="none" />
+      <circle cx="14.5" cy="11.5" r="0.8" fill={color} stroke="none" />
+      <path d="M10.5 14.5c.6.8 1.4 1.2 2 1.2s1.4-.4 2-1.2" />
+    </svg>
+  );
+}
+
 function formatNow() {
   const now = new Date();
   const hh = String(now.getHours()).padStart(2, '0');
@@ -68,6 +91,14 @@ export default function PhoneHome({ onOpenApp }) {
       renderIcon: () => <CalendarLineIcon size={26} color="#ffffff" />,
       bg: 'linear-gradient(135deg, #ffcce0 0%, #f09ec0 100%)',
       shadow: '0 8px 18px rgba(232, 144, 180, 0.14)',
+      ready: true,
+    },
+    {
+      id: 'dog-journal',
+      name: '小狗手记',
+      renderIcon: () => <DogJournalLineIcon size={26} color="#ffffff" />,
+      bg: 'linear-gradient(135deg, #ffd1e3 0%, #ed97ba 100%)',
+      shadow: '0 8px 18px rgba(228, 138, 174, 0.14)',
       ready: true,
     },
   ];
