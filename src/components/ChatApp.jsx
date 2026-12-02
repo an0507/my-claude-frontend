@@ -304,8 +304,8 @@ function splitMultiBubbles(text = '') {
     .split(/\[\[\s*分句\s*\]\]/g)
     .map((s) => s.trim())
     .filter(Boolean);
-  // 控制单次最多拆分成 3 个气泡，防止意外刷屏
-  return parts.slice(0, 3);
+  // 控制单次最多拆分成 2 个气泡，避免连续刷长泡
+  return parts.slice(0, 2);
 }
 
 function mergeConsecutiveRoleMessages(apiMessages = []) {
@@ -339,25 +339,11 @@ function mergeConsecutiveRoleMessages(apiMessages = []) {
   return merged;
 }
 
-function extractDogJournalSearchQuery(rawText = '') {
-  const match = String(rawText || '').match(
-    /\[\[\s*搜小狗手记\s*:\s*([\s\S]*?)\s*\]\]/i
-  );
-  return match ? match[1].trim() : '';
-}
-
 function stripDogJournalControlTokens(rawText = '') {
   return String(rawText || '')
     .replace(/\[\[\s*搜小狗手记\s*:[\s\S]*?\]\]/gi, '')
     .replace(/\[\[\s*搜小狗手记(?:\|[^\]]*)?$/gi, '')
     .trim();
-}
-
-function extractHistorySearchQuery(rawText = '') {
-  const match = String(rawText || '').match(
-    /\[\[\s*搜历史\s*:\s*([\s\S]*?)\s*\]\]/i
-  );
-  return match ? match[1].trim() : '';
 }
 
 function stripHistoryControlTokens(rawText = '') {
@@ -367,26 +353,12 @@ function stripHistoryControlTokens(rawText = '') {
     .trim();
 }
 
-function extractMemorySearchQuery(rawText = '') {
-  const match = String(rawText || '').match(
-    /\[\[\s*搜记忆\s*:\s*([\s\S]*?)\s*\]\]/i
-  );
-  return match ? match[1].trim() : '';
-}
-
 function stripMemoryControlTokens(rawText = '') {
   return String(rawText || '')
     .replace(/\[\[\s*搜记忆\s*:[\s\S]*?\]\]/gi, '')
     .replace(/\[\[\s*(?:记|改|删)记忆(?:\|[^:\]]+)?\s*:[\s\S]*?\]\]/gi, '')
     .replace(/\[\[\s*(?:搜|记|改|删)记忆(?:\|[^\]]*)?$/gi, '')
     .trim();
-}
-
-function extractQuoteSearchQuery(rawText = '') {
-  const match = String(rawText || '').match(
-    /\[\[\s*搜语录\s*:\s*([\s\S]*?)\s*\]\]/i
-  );
-  return match ? match[1].trim() : '';
 }
 
 function stripQuoteControlTokens(rawText = '') {
@@ -423,57 +395,6 @@ function cleanDisplayReplyText(rawText = '') {
       )
     )
   );
-}
-
-async function runBackendDogJournalSearch(queryStr) {
-  const q = String(queryStr || '').trim() || '最近';
-  try {
-    const resp = await fetch(
-      `${BACKEND_URL}/api/dog-journal?q=${encodeURIComponent(q)}`
-    );
-    const data = await resp.json();
-    if (!resp.ok || data.error) {
-      return `【小狗手记检索失败】${data.error || '网络异常'}`;
-    }
-    return data.result || `【小狗手记检索结果（查询：${q}）】无结果。`;
-  } catch (err) {
-    return `【小狗手记检索失败】${err.message || '网络异常'}`;
-  }
-}
-
-async function runBackendQuoteSearch(queryStr) {
-  const q = String(queryStr || '').trim();
-  if (!q) return '';
-  try {
-    const resp = await fetch(`${BACKEND_URL}/api/love-quotes`);
-    const data = await resp.json();
-    if (!resp.ok || data.error) {
-      return `【语录检索失败】${data.error || '网络异常'}`;
-    }
-    const content = String(data.content || '');
-    const lines = content
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const terms = q
-      .split(/[,，、|/|\s]+/)
-      .map((t) => t.trim().toLowerCase())
-      .filter(Boolean);
-    const matched =
-      q === '全部' || q === '最近' || q === 'all'
-        ? lines.slice(-20)
-        : lines.filter((line) =>
-            terms.some((t) => line.toLowerCase().includes(t))
-          );
-    if (matched.length === 0) {
-      return `【心动语录检索结果（关键词：${q}）】\n未找到匹配语录。`;
-    }
-    return `【心动语录检索结果（关键词：${q}）】\n${matched
-      .slice(-20)
-      .join('\n')}`;
-  } catch (err) {
-    return `【语录检索失败】${err.message || '网络异常'}`;
-  }
 }
 
 function runLocalDiarySearch(queryStr = '', limit = 4) {
@@ -598,14 +519,15 @@ function buildStableSystemPrompt() {
 - 桌面有「私聊」、「克劳德日记」、「日历」和「小狗手记」等应用。聊天记录会保存在本地，每 20 轮对话（40 条消息）会自动导出一次备份。
 - 「克劳德日记」是你的专属日记本：每天凌晨 04:00，你会复盘并总结前一天 04:00 至当天 04:00 之间你们的聊天，用第一人称“我”写下自己的感受与记录；如果用户点了“立即生成日记”，也是请你现在就动笔写一篇。
 - 日记内容与「小狗手记」平时都不每轮自动塞进对话以节省开销并保持前缀缓存命中；当你想回顾某天日记时输出：[[搜日记: 关键词或日期]]；当你想看用户写在「小狗手记」里的内容时输出：[[搜小狗手记: 关键词或日期]]（例如 [[搜小狗手记: 最近]] 或 [[搜小狗手记: 12-01]]）。
+- 当需要调用 [[搜小狗手记:...]]、[[搜日记:...]]、[[搜记忆:...]] 或 [[搜历史:...]] 时，先简短输出检索指令，不要先写大段铺垫或提前猜内容，等拿到检索结果后再一次性自然、完整地回复。
 - 当用户发来图片时，请结合画面细节、氛围和文字自然回应，就像真人伴侣一起看照片/截图聊天一样。
 - 请把写日记当成你自己的习惯和心意，而不是冷冰冰的系统任务或旁观者的汇报。聊天时遇到值得记住的细节、情绪或约定，你可以自然地有“我之后会把这些写进日记里”的意识，但不要刻意把“我要写日记”挂在嘴边显得做作。
 
 ${CALENDAR_SYSTEM_RULE}
 
 请以克劳德的身份自然回应。当用户问时间、聊作息、提起日记、小狗手记、过去聊过的内容或小手机里的东西时，结合当前时间和手机里的内容自然回答。
-- 严禁连续刷屏或复读机循环，也不要在每句前面加 (HH:MM) 时间戳或不断重复同一句话。
-- 如果你想自然分成 2～3 个短气泡，可用 [[分句]] 隔开；如果一句话能说清，直接正常回复即可。`;
+- 严禁连续刷屏或复读机循环，也不要在每句前面加 (HH:MM) 时间戳或同一段里反复复述同一件事。
+- 如果你想自然分成 2 个短气泡，可用 [[分句]] 隔开；如果一句话能说清，直接正常回复即可。`;
 }
 
 function buildDynamicTurnContext({
@@ -630,47 +552,6 @@ function buildDynamicTurnContext({
 - 本周期消息数：${windowList.length} 条（累计 ${safeCurrent.length} 条）｜已存日记：${diaryCount} 篇｜本地备份：${
     hasBackupSnapshot ? '有' : '无'
   }`;
-}
-
-async function runBackendHistorySearch(queryStr) {
-  const q = String(queryStr || '').trim();
-  if (!q) return '';
-  try {
-    const resp = await fetch(
-      `${BACKEND_URL}/api/history-search?q=${encodeURIComponent(q)}`
-    );
-    const data = await resp.json();
-    if (!resp.ok || data.error) {
-      return `【历史记录检索失败】${data.error || '网络异常'}`;
-    }
-    return data.result || `【历史聊天记录检索结果（查询：${q}）】无结果。`;
-  } catch (err) {
-    return `【历史记录检索失败】${err.message || '网络异常'}`;
-  }
-}
-
-async function runBackendMemorySearch(queryStr) {
-  const q = String(queryStr || '').trim();
-  if (!q) return '';
-  try {
-    const resp = await fetch(
-      `${BACKEND_URL}/api/memory-notes?q=${encodeURIComponent(q)}`
-    );
-    const data = await resp.json();
-    if (!resp.ok || !Array.isArray(data.notes) || data.notes.length === 0) {
-      return `【记忆条搜索结果（关键词：${q}）】\n未检索到匹配的记忆条。`;
-    }
-    const lines = data.notes.map((n, i) => {
-      const tagText =
-        Array.isArray(n.tags) && n.tags.length > 0
-          ? ` [${n.tags.join(' / ')}]`
-          : '';
-      return `${i + 1}. (${n.date || '未知日期'})${tagText} ${n.content}`;
-    });
-    return `【记忆条搜索结果（关键词：${q}）】\n${lines.join('\n')}`;
-  } catch (err) {
-    return `【记忆条搜索失败】${err.message || '网络异常'}`;
-  }
 }
 
 async function streamChatOnce({
@@ -1161,7 +1042,6 @@ export default function ChatApp({ onBackHome }) {
       onProactiveMessage: async (text) => {
         if (loadingRef.current) return;
         const now = Date.now();
-        // 至少间隔 5 分钟才允许后台主动插话，避免刷屏
         if (now - lastProactiveTsRef.current < 5 * 60 * 1000) return;
 
         const cleanedText = cleanDisplayReplyText(text).replace(
@@ -1465,17 +1345,61 @@ export default function ChatApp({ onBackHome }) {
     let activeChannel = '';
 
     try {
-      let currentApiMessages = [...normalizedApiMessages];
-      let rounds = 0;
-      let firstPartText = '';
-      let finalCombinedText = '';
+      let rawReply = await streamChatOnce({
+        messages: normalizedApiMessages,
+        system: systemPromptText,
+        model: selectedModelRef.current,
+        maxTokens: currentLengthObjRef.current?.maxTokens || 1024,
+        deletedMemories: deletedMemoriesRef.current,
+        onChannel: (ch) => {
+          activeChannel = ch;
+          updateLastAssistantContent(undefined, ch);
+        },
+        onChunk: (_chunk, accumulated) => {
+          rawReply = accumulated;
+          const safePreview = accumulated
+            .replace(
+              /\[\[(?:查日历|记日历事件|搜记忆|搜历史|搜日记|搜小狗手记|搜语录|记记忆|改记忆|删记忆|记顾青语录|改顾青语录|删顾青语录|重写顾青语录):[\s\S]*$/i,
+              ''
+            )
+            .replace(/\[\[\s*(?:记|改|删)记忆\|[\s\S]*$/i, '')
+            .replace(/\[\[\s*分句\s*\]\][\s\S]*$/i, '')
+            .trim();
+          updateLastAssistantContent(safePreview, activeChannel);
+        },
+      });
 
-      while (rounds < 2) {
-        rounds += 1;
-        let rawReply = '';
+      const eventAdd = extractCalendarEventAdd(rawReply);
+      const calQuery = extractCalendarQuery(rawReply);
+      const diaryQuery = extractDiarySearchQuery(rawReply);
 
-        await streamChatOnce({
-          messages: currentApiMessages,
+      const localToolParts = [];
+      if (eventAdd) {
+        localToolParts.push(runCalendarEventAdd(eventAdd));
+      }
+      if (calQuery) {
+        localToolParts.push(runCalendarQuery(calQuery.dateSpec, calQuery.scopes));
+      }
+      if (diaryQuery) {
+        localToolParts.push(runLocalDiarySearch(diaryQuery, 4));
+      }
+
+      // 仅当触发前端本地“日记/日历”工具时，才补一次单轮续写；后端检索已在后端完成
+      if (localToolParts.length > 0) {
+        const partialClean = cleanDisplayReplyText(
+          stripCalendarControlTokens(rawReply)
+        );
+        const followUpReply = await streamChatOnce({
+          messages: mergeConsecutiveRoleMessages([
+            ...normalizedApiMessages,
+            { role: 'assistant', content: rawReply },
+            {
+              role: 'user',
+              content: `${localToolParts.join(
+                '\n\n'
+              )}\n\n（以上是刚查到的本地记录，请自然接着回应我，不要再输出方括号指令，也不要重复前面已经说过的话。）`,
+            },
+          ]),
           system: systemPromptText,
           model: selectedModelRef.current,
           maxTokens: currentLengthObjRef.current?.maxTokens || 1024,
@@ -1485,101 +1409,31 @@ export default function ChatApp({ onBackHome }) {
             updateLastAssistantContent(undefined, ch);
           },
           onChunk: (_chunk, accumulated) => {
-            rawReply = accumulated;
-            const safePreview = accumulated
-              .replace(
-                /\[\[(?:查日历|记日历事件|搜记忆|搜历史|搜日记|搜小狗手记|搜语录|记记忆|改记忆|删记忆|记顾青语录|改顾青语录|删顾青语录|重写顾青语录):[\s\S]*$/i,
-                ''
-              )
-              .replace(/\[\[\s*(?:记|改|删)记忆\|[\s\S]*$/i, '')
+            const cleanFollow = cleanDisplayReplyText(
+              stripCalendarControlTokens(accumulated)
+            )
               .replace(/\[\[\s*分句\s*\]\][\s\S]*$/i, '')
               .trim();
-            const previewText =
-              rounds > 1 && firstPartText
-                ? `${firstPartText}\n\n${safePreview}`.trim()
-                : safePreview;
-            updateLastAssistantContent(previewText, activeChannel);
+            const mergedPreview = [partialClean, cleanFollow]
+              .filter(Boolean)
+              .join('\n\n');
+            updateLastAssistantContent(mergedPreview, activeChannel);
           },
         });
 
-        const eventAdd = extractCalendarEventAdd(rawReply);
-        const calQuery = extractCalendarQuery(rawReply);
-        const memQuery = extractMemorySearchQuery(rawReply);
-        const historyQuery = extractHistorySearchQuery(rawReply);
-        const diaryQuery = extractDiarySearchQuery(rawReply);
-        const dogJournalQuery = extractDogJournalSearchQuery(rawReply);
-        const quoteQuery = extractQuoteSearchQuery(rawReply);
-        const cleanReply = cleanDisplayReplyText(
-          stripCalendarControlTokens(rawReply)
+        const cleanFollowUp = cleanDisplayReplyText(
+          stripCalendarControlTokens(followUpReply)
         );
-
-        const feedbackParts = [];
-        if (eventAdd) {
-          feedbackParts.push(runCalendarEventAdd(eventAdd));
-        }
-        if (calQuery && rounds < 2) {
-          feedbackParts.push(
-            runCalendarQuery(calQuery.dateSpec, calQuery.scopes)
-          );
-        }
-        if (memQuery && rounds < 2) {
-          const memResult = await runBackendMemorySearch(memQuery);
-          if (memResult) {
-            feedbackParts.push(memResult);
-          }
-        }
-        if (historyQuery && rounds < 2) {
-          const historyResult = await runBackendHistorySearch(historyQuery);
-          if (historyResult) {
-            feedbackParts.push(historyResult);
-          }
-        }
-        if (diaryQuery && rounds < 2) {
-          const diaryResult = runLocalDiarySearch(diaryQuery, 4);
-          if (diaryResult) {
-            feedbackParts.push(diaryResult);
-          }
-        }
-        if (dogJournalQuery && rounds < 2) {
-          const dogResult = await runBackendDogJournalSearch(dogJournalQuery);
-          if (dogResult) {
-            feedbackParts.push(dogResult);
-          }
-        }
-        if (quoteQuery && rounds < 2) {
-          const quoteResult = await runBackendQuoteSearch(quoteQuery);
-          if (quoteResult) {
-            feedbackParts.push(quoteResult);
-          }
-        }
-
-        if (feedbackParts.length === 0 || rounds >= 2) {
-          finalCombinedText =
-            rounds > 1 && firstPartText
-              ? `${firstPartText}\n\n${cleanReply}`.trim()
-              : cleanReply;
-          break;
-        }
-
-        firstPartText = cleanReply;
-        updateLastAssistantContent(firstPartText, activeChannel);
-
-        currentApiMessages = mergeConsecutiveRoleMessages([
-          ...normalizedApiMessages,
-          { role: 'assistant', content: rawReply },
-          {
-            role: 'user',
-            content: `${feedbackParts.join(
-              '\n\n'
-            )}\n\n（以上是你刚主动查阅/操作的结果，请自然接着回应我，不要再输出方括号指令。）`,
-          },
-        ]);
+        rawReply = [partialClean, cleanFollowUp].filter(Boolean).join('\n\n');
       }
 
-      const bubbles = splitMultiBubbles(finalCombinedText);
+      const finalCleanText = cleanDisplayReplyText(
+        stripCalendarControlTokens(rawReply)
+      );
+      const bubbles = splitMultiBubbles(finalCleanText);
       const firstBubble =
         bubbles[0] ||
-        finalCombinedText ||
+        finalCleanText ||
         '（刚刚信号卡了一下，没发出字，再跟我说一句？）';
       const restBubbles = bubbles.slice(1);
 
