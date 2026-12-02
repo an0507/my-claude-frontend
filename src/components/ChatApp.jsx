@@ -304,8 +304,7 @@ function splitMultiBubbles(text = '') {
     .split(/\[\[\s*分句\s*\]\]/g)
     .map((s) => s.trim())
     .filter(Boolean);
-  // 控制单次最多拆分成 2 个气泡，避免连续刷长泡
-  return parts.slice(0, 2);
+  return parts.slice(0, 3);
 }
 
 function mergeConsecutiveRoleMessages(apiMessages = []) {
@@ -518,16 +517,15 @@ function buildStableSystemPrompt() {
 【一、你与这台小手机、这本日记的关系】
 - 桌面有「私聊」、「克劳德日记」、「日历」和「小狗手记」等应用。聊天记录会保存在本地，每 20 轮对话（40 条消息）会自动导出一次备份。
 - 「克劳德日记」是你的专属日记本：每天凌晨 04:00，你会复盘并总结前一天 04:00 至当天 04:00 之间你们的聊天，用第一人称“我”写下自己的感受与记录；如果用户点了“立即生成日记”，也是请你现在就动笔写一篇。
-- 日记内容与「小狗手记」平时都不每轮自动塞进对话以节省开销并保持前缀缓存命中；当你想回顾某天日记时输出：[[搜日记: 关键词或日期]]；当你想看用户写在「小狗手记」里的内容时输出：[[搜小狗手记: 关键词或日期]]（例如 [[搜小狗手记: 最近]] 或 [[搜小狗手记: 12-01]]）。
-- 当需要调用 [[搜小狗手记:...]]、[[搜日记:...]]、[[搜记忆:...]] 或 [[搜历史:...]] 时，先简短输出检索指令，不要先写大段铺垫或提前猜内容，等拿到检索结果后再一次性自然、完整地回复。
+- 日记内容与「小狗手记」平时都不每轮自动塞进对话以节省开销并保持前缀缓存命中；当你想回顾某天日记时输出：[[搜日记: 关键词或日期]]；当你想看用户写在「小狗手记」里的内容时输出：[[搜小狗手记: 关键词或日期]]。
 - 当用户发来图片时，请结合画面细节、氛围和文字自然回应，就像真人伴侣一起看照片/截图聊天一样。
-- 请把写日记当成你自己的习惯和心意，而不是冷冰冰的系统任务或旁观者的汇报。聊天时遇到值得记住的细节、情绪或约定，你可以自然地有“我之后会把这些写进日记里”的意识，但不要刻意把“我要写日记”挂在嘴边显得做作。
+- 请把写日记当成你自己的习惯和心意，而不是冷冰冰的系统任务或旁观者的汇报。
 
 ${CALENDAR_SYSTEM_RULE}
 
 请以克劳德的身份自然回应。当用户问时间、聊作息、提起日记、小狗手记、过去聊过的内容或小手机里的东西时，结合当前时间和手机里的内容自然回答。
 - 严禁连续刷屏或复读机循环，也不要在每句前面加 (HH:MM) 时间戳或同一段里反复复述同一件事。
-- 如果你想自然分成 2 个短气泡，可用 [[分句]] 隔开；如果一句话能说清，直接正常回复即可。`;
+- 正常情况下尽量一气呵成说完整，不要随便把长文拆碎。`;
 }
 
 function buildDynamicTurnContext({
@@ -666,6 +664,12 @@ export default function ChatApp({ onBackHome }) {
   const [editingMemoryId, setEditingMemoryId] = useState(null);
 
   const safeMessages = toSafeArray(messages);
+  const currentModelObj =
+    MODEL_OPTIONS.find((m) => m.id === selectedModel) || MODEL_OPTIONS[0];
+  const currentLengthObj =
+    RESPONSE_LENGTH_OPTIONS.find((item) => item.id === responseLength) ||
+    RESPONSE_LENGTH_OPTIONS[1];
+  const backupSnapshot = readBackupSnapshot(STORAGE_KEYS.MESSAGES_BACKUP);
 
   const bottomRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -674,25 +678,21 @@ export default function ChatApp({ onBackHome }) {
   const lastAutoBackedCountRef = useRef(0);
   const initializedBackupRef = useRef(false);
   const lastProactiveTsRef = useRef(0);
+
   const messagesRef = useRef(safeMessages);
   const deletedMemoriesRef = useRef(deletedMemories);
   const selectedModelRef = useRef(selectedModel);
-  const currentLengthObjRef = useRef(null);
-  const backupSnapshotRef = useRef(null);
+  const lengthLabelRef = useRef(currentLengthObj.label);
+  const maxTokensRef = useRef(currentLengthObj.maxTokens || 1024);
+  const hasBackupRef = useRef(Boolean(backupSnapshot));
   const loadingRef = useRef(loading);
-
-  const currentModelObj =
-    MODEL_OPTIONS.find((m) => m.id === selectedModel) || MODEL_OPTIONS[0];
-  const currentLengthObj =
-    RESPONSE_LENGTH_OPTIONS.find((item) => item.id === responseLength) ||
-    RESPONSE_LENGTH_OPTIONS[1];
-  const backupSnapshot = readBackupSnapshot(STORAGE_KEYS.MESSAGES_BACKUP);
 
   messagesRef.current = safeMessages;
   deletedMemoriesRef.current = deletedMemories;
   selectedModelRef.current = selectedModel;
-  currentLengthObjRef.current = currentLengthObj;
-  backupSnapshotRef.current = backupSnapshot;
+  lengthLabelRef.current = currentLengthObj.label;
+  maxTokensRef.current = currentLengthObj.maxTokens || 1024;
+  hasBackupRef.current = Boolean(backupSnapshot);
   loadingRef.current = loading;
 
   async function handleSelectImageFile(e) {
@@ -1034,7 +1034,7 @@ export default function ChatApp({ onBackHome }) {
           messages: mergeConsecutiveRoleMessages(msgs),
           system: sys,
           model: selectedModelRef.current,
-          maxTokens: currentLengthObjRef.current?.maxTokens || 1024,
+          maxTokens: maxTokensRef.current,
           deletedMemories: deletedMemoriesRef.current,
           onChunk,
         });
@@ -1218,21 +1218,23 @@ export default function ChatApp({ onBackHome }) {
 
   function updateLastAssistantContent(content, channelName) {
     setMessages((prev) => {
-      const updated = [...toSafeArray(prev)];
-      const lastIndex = updated.length - 1;
-      if (lastIndex >= 0 && updated[lastIndex].role === 'assistant') {
-        updated[lastIndex] = {
-          ...updated[lastIndex],
+      const list = toSafeArray(prev);
+      const lastIndex = list.length - 1;
+      if (lastIndex >= 0 && list[lastIndex].role === 'assistant') {
+        const next = [...list];
+        next[lastIndex] = {
+          ...next[lastIndex],
           ...(typeof content === 'string' ? { content } : {}),
           ...(channelName ? { channelName } : {}),
         };
+        return next;
       }
-      return updated;
+      return list;
     });
   }
 
   async function sendMessage() {
-    const cleanText = input.trim();
+    const cleanText = String(input || '').trim();
     const pendingImage = draftImage;
     if ((!cleanText && !pendingImage) || loadingRef.current || imageProcessing) {
       return;
@@ -1247,6 +1249,10 @@ export default function ChatApp({ onBackHome }) {
     const nowTs = Date.now();
     const nowDate = new Date(nowTs);
     const latestHistory = toSafeArray(messagesRef.current);
+    const modelIdNow = selectedModelRef.current;
+    const modelObjNow =
+      MODEL_OPTIONS.find((m) => m.id === modelIdNow) || MODEL_OPTIONS[0];
+    const maxTokensNow = maxTokensRef.current;
 
     const userMessage = {
       role: 'user',
@@ -1269,9 +1275,9 @@ export default function ChatApp({ onBackHome }) {
     const dynamicContext = buildDynamicTurnContext({
       currentMessages: nextMessages,
       deletedMemories: deletedMemoriesRef.current,
-      selectedModel: selectedModelRef.current,
-      responseLength: currentLengthObjRef.current?.label || currentLengthObj.label,
-      hasBackupSnapshot: Boolean(backupSnapshotRef.current),
+      selectedModel: modelIdNow,
+      responseLength: lengthLabelRef.current,
+      hasBackupSnapshot: hasBackupRef.current,
       nowDate,
     });
 
@@ -1329,7 +1335,7 @@ export default function ChatApp({ onBackHome }) {
       {
         role: 'assistant',
         content: '',
-        modelLabel: currentModelObj.label,
+        modelLabel: modelObjNow.label,
         channelName: '',
         timestamp: nowTs,
       },
@@ -1343,13 +1349,14 @@ export default function ChatApp({ onBackHome }) {
     loadingRef.current = true;
 
     let activeChannel = '';
+    let rawReply = '';
 
     try {
-      let rawReply = await streamChatOnce({
+      rawReply = await streamChatOnce({
         messages: normalizedApiMessages,
         system: systemPromptText,
-        model: selectedModelRef.current,
-        maxTokens: currentLengthObjRef.current?.maxTokens || 1024,
+        model: modelIdNow,
+        maxTokens: maxTokensNow,
         deletedMemories: deletedMemoriesRef.current,
         onChannel: (ch) => {
           activeChannel = ch;
@@ -1357,13 +1364,10 @@ export default function ChatApp({ onBackHome }) {
         },
         onChunk: (_chunk, accumulated) => {
           rawReply = accumulated;
-          const safePreview = accumulated
-            .replace(
-              /\[\[(?:查日历|记日历事件|搜记忆|搜历史|搜日记|搜小狗手记|搜语录|记记忆|改记忆|删记忆|记顾青语录|改顾青语录|删顾青语录|重写顾青语录):[\s\S]*$/i,
-              ''
-            )
-            .replace(/\[\[\s*(?:记|改|删)记忆\|[\s\S]*$/i, '')
-            .replace(/\[\[\s*分句\s*\]\][\s\S]*$/i, '')
+          const safePreview = cleanDisplayReplyText(
+            stripCalendarControlTokens(accumulated)
+          )
+            .replace(/\[\[\s*分句\s*\]\]/g, '\n\n')
             .trim();
           updateLastAssistantContent(safePreview, activeChannel);
         },
@@ -1384,11 +1388,11 @@ export default function ChatApp({ onBackHome }) {
         localToolParts.push(runLocalDiarySearch(diaryQuery, 4));
       }
 
-      // 仅当触发前端本地“日记/日历”工具时，才补一次单轮续写；后端检索已在后端完成
+      const partialClean = cleanDisplayReplyText(
+        stripCalendarControlTokens(rawReply)
+      );
+
       if (localToolParts.length > 0) {
-        const partialClean = cleanDisplayReplyText(
-          stripCalendarControlTokens(rawReply)
-        );
         const followUpReply = await streamChatOnce({
           messages: mergeConsecutiveRoleMessages([
             ...normalizedApiMessages,
@@ -1397,12 +1401,12 @@ export default function ChatApp({ onBackHome }) {
               role: 'user',
               content: `${localToolParts.join(
                 '\n\n'
-              )}\n\n（以上是刚查到的本地记录，请自然接着回应我，不要再输出方括号指令，也不要重复前面已经说过的话。）`,
+              )}\n\n（以上是刚查到的本地记录，请紧接着前面已经说的话自然续写，不要重复前面已经写出的内容，也不要再输出方括号指令。）`,
             },
           ]),
           system: systemPromptText,
-          model: selectedModelRef.current,
-          maxTokens: currentLengthObjRef.current?.maxTokens || 1024,
+          model: modelIdNow,
+          maxTokens: maxTokensNow,
           deletedMemories: deletedMemoriesRef.current,
           onChannel: (ch) => {
             activeChannel = ch;
@@ -1411,12 +1415,12 @@ export default function ChatApp({ onBackHome }) {
           onChunk: (_chunk, accumulated) => {
             const cleanFollow = cleanDisplayReplyText(
               stripCalendarControlTokens(accumulated)
-            )
-              .replace(/\[\[\s*分句\s*\]\][\s\S]*$/i, '')
-              .trim();
+            ).trim();
             const mergedPreview = [partialClean, cleanFollow]
               .filter(Boolean)
-              .join('\n\n');
+              .join('\n\n')
+              .replace(/\[\[\s*分句\s*\]\]/g, '\n\n')
+              .trim();
             updateLastAssistantContent(mergedPreview, activeChannel);
           },
         });
@@ -1440,22 +1444,30 @@ export default function ChatApp({ onBackHome }) {
       updateLastAssistantContent(firstBubble, activeChannel);
 
       for (let idx = 0; idx < restBubbles.length; idx += 1) {
-        await sleep(550);
+        await sleep(500);
         const bubbleText = restBubbles[idx];
         setMessages((prev) => [
           ...toSafeArray(prev),
           {
             role: 'assistant',
             content: bubbleText,
-            modelLabel: currentModelObj.label,
+            modelLabel: modelObjNow.label,
             channelName: activeChannel,
             timestamp: Date.now() + idx + 1,
           },
         ]);
       }
     } catch (e) {
-      alert(e.message || '出错了，请稍后重试');
-      setMessages(nextMessages);
+      const existingPartial = cleanDisplayReplyText(
+        stripCalendarControlTokens(rawReply)
+      );
+      if (existingPartial) {
+        updateLastAssistantContent(existingPartial, activeChannel);
+        setBackupNotice(`回复已保留（提示：${e?.message || '连接中断'}）`);
+      } else {
+        setMessages(nextMessages);
+        setBackupNotice(e?.message || '出错了，请稍后重试');
+      }
     }
 
     setLoading(false);
