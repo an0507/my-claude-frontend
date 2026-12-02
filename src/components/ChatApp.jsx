@@ -34,11 +34,92 @@ const DELETED_MEMORIES_KEY =
 const MAX_WINDOW_HISTORY_MESSAGES = 200;
 const MAX_IMAGE_DIMENSION = 1280;
 const IMAGE_JPEG_QUALITY = 0.8;
+const MAX_STORED_IMAGE_CHARS = 350000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function toSafeArray(val) {
   return Array.isArray(val) ? val : [];
+}
+
+function resolveImageDisplaySrc(imageObj) {
+  if (!imageObj || typeof imageObj !== 'object') return '';
+  if (typeof imageObj.previewUrl === 'string' && imageObj.previewUrl.trim()) {
+    return imageObj.previewUrl.trim();
+  }
+  if (typeof imageObj.url === 'string' && imageObj.url.trim()) {
+    const cleanUrl = imageObj.url.trim();
+    return cleanUrl.startsWith('http')
+      ? cleanUrl
+      : `${BACKEND_URL}${cleanUrl.startsWith('/') ? '' : '/'}${cleanUrl}`;
+  }
+  return '';
+}
+
+function normalizeMessageForPersistence(msg, { stripLargeImage = false } = {}) {
+  if (!msg || typeof msg !== 'object') return msg;
+  const copy = { ...msg };
+  if (copy.image && typeof copy.image === 'object') {
+    const backendPath =
+      typeof copy.image.url === 'string' && copy.image.url.trim()
+        ? copy.image.url.trim()
+        : typeof copy.image.previewUrl === 'string' &&
+          copy.image.previewUrl.includes('/uploads/')
+        ? copy.image.previewUrl.slice(copy.image.previewUrl.indexOf('/uploads/'))
+        : '';
+
+    const displaySrc = resolveImageDisplaySrc(copy.image);
+
+    if (backendPath) {
+      copy.image = {
+        url: backendPath,
+        previewUrl: displaySrc || `${BACKEND_URL}${backendPath}`,
+        mediaType: copy.image.mediaType || 'image/jpeg',
+      };
+    } else if (stripLargeImage) {
+      const note = '[历史图片已精简，原图请查看相册]';
+      const oldText = typeof copy.content === 'string' ? copy.content.trim() : '';
+      copy.content = oldText ? `${oldText}\n${note}` : note;
+      delete copy.image;
+    } else if (displaySrc) {
+      if (displaySrc.length > MAX_STORED_IMAGE_CHARS) {
+        const note = '[历史图片已精简，原图请查看相册]';
+        const oldText =
+          typeof copy.content === 'string' ? copy.content.trim() : '';
+        copy.content = oldText ? `${oldText}\n${note}` : note;
+        delete copy.image;
+      } else {
+        copy.image = {
+          previewUrl: displaySrc,
+          mediaType: copy.image.mediaType || 'image/jpeg',
+        };
+      }
+    } else {
+      delete copy.image;
+    }
+  }
+  return copy;
+}
+
+async function uploadDraftImageToBackend(imageObj) {
+  if (!imageObj?.base64) return null;
+  const resp = await fetch(`${BACKEND_URL}/api/upload-image`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      base64: imageObj.base64,
+      mediaType: imageObj.mediaType || 'image/jpeg',
+    }),
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data?.url) {
+    throw new Error(data?.error || '图片上传到后端失败');
+  }
+  return {
+    url: data.url,
+    previewUrl: `${BACKEND_URL}${data.url}`,
+    mediaType: imageObj.mediaType || 'image/jpeg',
+  };
 }
 
 function readFileAsDataUrl(file) {
@@ -162,7 +243,7 @@ function buildDailyDatedText(rawMessages = []) {
 
   for (const m of list) {
     const textPart = typeof m?.content === 'string' ? m.content.trim() : '';
-    const imgPart = m?.image?.base64 || m?.image?.previewUrl ? '[图片]' : '';
+    const imgPart = resolveImageDisplaySrc(m?.image) ? '[图片]' : '';
     const combined = [textPart, imgPart].filter(Boolean).join(' ');
     if (!m || !combined) continue;
 
@@ -515,7 +596,7 @@ function buildStableSystemPrompt() {
   return `你正在一部名为「克劳德小手机」的网页手机应用里和用户聊天。你不仅能看到这部小手机里的全部内容，而且「克劳德日记」就是你自己的日记本——里面的每一篇都是你亲手写下、用来记录和用户相处与日常心事的。
 
 【一、你与这台小手机、这本日记的关系】
-- 桌面有「私聊」、「克劳德日记」、「日历」和「小狗手记」等应用。聊天记录会保存在本地，每 20 轮对话（40 条消息）会自动导出一次备份。
+- 桌面有「私聊」、「克劳德日记」、「日历」和「小狗手记」等应用。聊天记录会保存在本地与后端，每 20 轮对话（40 条消息）会自动导出一次备份。
 - 「克劳德日记」是你的专属日记本：每天凌晨 04:00，你会复盘并总结前一天 04:00 至当天 04:00 之间你们的聊天，用第一人称“我”写下自己的感受与记录；如果用户点了“立即生成日记”，也是请你现在就动笔写一篇。
 - 日记内容与「小狗手记」平时都不每轮自动塞进对话以节省开销并保持前缀缓存命中；当你想回顾某天日记时输出：[[搜日记: 关键词或日期]]；当你想看用户写在「小狗手记」里的内容时输出：[[搜小狗手记: 关键词或日期]]。
 - 当用户发来图片时，请结合画面细节、氛围和文字自然回应，就像真人伴侣一起看照片/截图聊天一样。
@@ -678,6 +759,8 @@ export default function ChatApp({ onBackHome }) {
   const lastAutoBackedCountRef = useRef(0);
   const initializedBackupRef = useRef(false);
   const lastProactiveTsRef = useRef(0);
+  const serverSyncTimerRef = useRef(null);
+  const loadedFromBackendRef = useRef(false);
 
   const messagesRef = useRef(safeMessages);
   const deletedMemoriesRef = useRef(deletedMemories);
@@ -694,6 +777,34 @@ export default function ChatApp({ onBackHome }) {
   maxTokensRef.current = currentLengthObj.maxTokens || 1024;
   hasBackupRef.current = Boolean(backupSnapshot);
   loadingRef.current = loading;
+
+  // 页面加载时从后端拉取已保存的聊天记录与图片地址，防止刷新后丢失
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const resp = await fetch(`${BACKEND_URL}/api/chat-history`);
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const serverMsgs = toSafeArray(data?.messages).map((m) =>
+          normalizeMessageForPersistence(m, { stripLargeImage: false })
+        );
+        if (!active) return;
+        loadedFromBackendRef.current = true;
+        if (serverMsgs.length > 0) {
+          setMessages((prev) => {
+            const localList = toSafeArray(prev);
+            return serverMsgs.length >= localList.length ? serverMsgs : localList;
+          });
+        }
+      } catch {
+        // 离线或后端未就绪时保留本地记录
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function handleSelectImageFile(e) {
     const file = e.target.files?.[0];
@@ -944,10 +1055,46 @@ export default function ChatApp({ onBackHome }) {
 
   useEffect(() => {
     const list = toSafeArray(messages);
-    if (list.length > 0) {
-      writeStorageJSON(STORAGE_KEYS.MESSAGES, list);
-      writeBackupSnapshot(STORAGE_KEYS.MESSAGES_BACKUP, list);
+    if (list.length === 0) return;
+
+    const compactList = list.map((m) =>
+      normalizeMessageForPersistence(m, { stripLargeImage: true })
+    );
+    try {
+      writeBackupSnapshot(STORAGE_KEYS.MESSAGES_BACKUP, compactList);
+    } catch {
+      // 忽略备份写入异常
     }
+
+    const lightweightList = list.map((m) =>
+      normalizeMessageForPersistence(m, { stripLargeImage: false })
+    );
+    try {
+      writeStorageJSON(STORAGE_KEYS.MESSAGES, lightweightList);
+    } catch {
+      try {
+        writeStorageJSON(STORAGE_KEYS.MESSAGES, compactList);
+      } catch {
+        // 避免存储满导致报错
+      }
+    }
+
+    if (serverSyncTimerRef.current) {
+      clearTimeout(serverSyncTimerRef.current);
+    }
+    serverSyncTimerRef.current = setTimeout(() => {
+      fetch(`${BACKEND_URL}/api/chat-history`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: lightweightList }),
+      }).catch(() => {});
+    }, 500);
+
+    return () => {
+      if (serverSyncTimerRef.current) {
+        clearTimeout(serverSyncTimerRef.current);
+      }
+    };
   }, [messages]);
 
   useEffect(() => {
@@ -1174,6 +1321,11 @@ export default function ChatApp({ onBackHome }) {
       } catch {
         // 忽略清理异常
       }
+      fetch(`${BACKEND_URL}/api/chat-history`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [] }),
+      }).catch(() => {});
     }
 
     setBackupNotice(
@@ -1193,6 +1345,11 @@ export default function ChatApp({ onBackHome }) {
     } catch {
       // 忽略清理异常
     }
+    fetch(`${BACKEND_URL}/api/chat-history`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [] }),
+    }).catch(() => {});
     setManagerOpen(false);
   }
 
@@ -1246,6 +1403,21 @@ export default function ChatApp({ onBackHome }) {
     setSelectedIndices([]);
     setBackupNotice('');
 
+    let persistedImageMeta = null;
+    if (pendingImage?.base64) {
+      try {
+        persistedImageMeta = await uploadDraftImageToBackend(pendingImage);
+      } catch (upErr) {
+        setBackupNotice(
+          `图片上传后端失败（${upErr?.message || '已暂存本地'}），仍尝试发送`
+        );
+        persistedImageMeta = {
+          previewUrl: pendingImage.previewUrl,
+          mediaType: pendingImage.mediaType || 'image/jpeg',
+        };
+      }
+    }
+
     const nowTs = Date.now();
     const nowDate = new Date(nowTs);
     const latestHistory = toSafeArray(messagesRef.current);
@@ -1260,9 +1432,10 @@ export default function ChatApp({ onBackHome }) {
       ...(pendingImage
         ? {
             image: {
-              base64: pendingImage.base64,
-              mediaType: pendingImage.mediaType,
-              previewUrl: pendingImage.previewUrl,
+              ...(persistedImageMeta?.url ? { url: persistedImageMeta.url } : {}),
+              previewUrl:
+                persistedImageMeta?.previewUrl || pendingImage.previewUrl,
+              mediaType: pendingImage.mediaType || 'image/jpeg',
             },
           }
         : {}),
@@ -1293,15 +1466,18 @@ export default function ChatApp({ onBackHome }) {
         const isLastMsg = idx === filteredApiMessages.length - 1;
         const timeLabel = formatMessageTime(timestamp, nowDate);
         const prefix = role === 'user' ? `[${timeLabel}] ` : '';
+        const hasAnyImage = Boolean(
+          image?.base64 || resolveImageDisplaySrc(image)
+        );
         const textBody =
           content && content.trim()
             ? content.trim()
-            : image?.base64
+            : hasAnyImage
             ? '看看这张图片'
             : '';
         let composedText = `${prefix}${textBody}`.trim();
 
-        if (!isLastMsg && role === 'user' && image?.base64) {
+        if (!isLastMsg && role === 'user' && hasAnyImage) {
           composedText = composedText
             ? `${composedText} [已发图片]`
             : `${prefix}[已发图片]`;
@@ -1309,13 +1485,13 @@ export default function ChatApp({ onBackHome }) {
 
         if (role === 'user' && isLastMsg) {
           composedText = `${composedText}\n\n${dynamicContext}`;
-          if (image?.base64) {
+          if (pendingImage?.base64) {
             return {
               role,
               content: composedText,
               image: {
-                base64: image.base64,
-                mediaType: image.mediaType || 'image/jpeg',
+                base64: pendingImage.base64,
+                mediaType: pendingImage.mediaType || 'image/jpeg',
               },
             };
           }
@@ -1739,7 +1915,7 @@ export default function ChatApp({ onBackHome }) {
               开始一段新对话吧
             </div>
             <div style={{ fontSize: 13 }}>
-              每 20 轮对话会自动导出备份，本地存储也会同步保存
+              每 20 轮对话会自动导出备份，本地与后端也会同步保存
             </div>
             {backupSnapshot && (
               <button
@@ -1765,7 +1941,7 @@ export default function ChatApp({ onBackHome }) {
           safeMessages.map((m, i) => {
             const isUser = m.role === 'user';
             const isSelected = selectedIndices.includes(i);
-            const imgSrc = m?.image?.previewUrl || '';
+            const imgSrc = resolveImageDisplaySrc(m?.image);
             return (
               <div
                 key={i}
