@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BACKEND_URL } from '../constants/chatConfig';
 import { readStorageJSON, writeStorageJSON } from '../utils/storage';
 
@@ -35,12 +35,17 @@ export default function DogJournalApp({ onBackHome }) {
   const [contentDraft, setContentDraft] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
 
+  const hydratedFromRemoteRef = useRef(false);
+
   useEffect(() => {
     writeStorageJSON(DOG_JOURNAL_STORAGE_KEY, entries);
   }, [entries]);
 
   // 首次进入时若本地为空，尝试从后端拉取恢复；若本地有内容且后端为空则顺手同步一次
   useEffect(() => {
+    if (hydratedFromRemoteRef.current) return;
+    hydratedFromRemoteRef.current = true;
+
     let cancelled = false;
     (async () => {
       try {
@@ -50,23 +55,28 @@ export default function DogJournalApp({ onBackHome }) {
         const remoteEntries = Array.isArray(data?.entries) ? data.entries : [];
         if (cancelled) return;
 
-        const localEntries = readStorageJSON(DOG_JOURNAL_STORAGE_KEY, []);
-        if (remoteEntries.length > 0 && localEntries.length === 0) {
-          setEntries(remoteEntries);
-          setSelectedId(remoteEntries[0]?.id || null);
-          writeStorageJSON(DOG_JOURNAL_STORAGE_KEY, remoteEntries);
-          setStatusMsg('已从后端恢复小狗手记');
-        } else if (remoteEntries.length === 0 && localEntries.length > 0) {
-          await fetch(`${BACKEND_URL}/api/dog-journal`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'sync', entries: localEntries }),
-          });
-        }
+        setEntries((prev) => {
+          const currentLocal = Array.isArray(prev) ? prev : [];
+          if (remoteEntries.length > 0 && currentLocal.length === 0) {
+            setSelectedId(remoteEntries[0]?.id || null);
+            writeStorageJSON(DOG_JOURNAL_STORAGE_KEY, remoteEntries);
+            setStatusMsg('已从后端恢复小狗手记');
+            return remoteEntries;
+          }
+          if (remoteEntries.length === 0 && currentLocal.length > 0) {
+            fetch(`${BACKEND_URL}/api/dog-journal`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'sync', entries: currentLocal }),
+            }).catch(() => {});
+          }
+          return currentLocal;
+        });
       } catch {
         // 离线或后端未就绪时静默走本地
       }
     })();
+
     return () => {
       cancelled = true;
     };
@@ -81,12 +91,23 @@ export default function DogJournalApp({ onBackHome }) {
       });
       const data = await resp.json();
       if (!resp.ok || data.error) {
-        setStatusMsg(`${fallbackSuccessMsg}（后端暂未同步：${data.error || '网络异常'}）`);
+        setStatusMsg(
+          `${fallbackSuccessMsg}（后端暂未同步：${data.error || '网络异常'}）`
+        );
         return;
       }
       if (Array.isArray(data.entries)) {
         setEntries(data.entries);
         writeStorageJSON(DOG_JOURNAL_STORAGE_KEY, data.entries);
+        setSelectedId((prevSelected) => {
+          if (
+            prevSelected &&
+            data.entries.some((item) => item.id === prevSelected)
+          ) {
+            return prevSelected;
+          }
+          return data.entries[0]?.id || null;
+        });
       }
       setStatusMsg(
         data.githubSynced
