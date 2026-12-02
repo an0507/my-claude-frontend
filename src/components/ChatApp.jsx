@@ -300,13 +300,14 @@ function recoverLegacyMessages() {
 }
 
 function splitMultiBubbles(text = '') {
-  return String(text || '')
+  const parts = String(text || '')
     .split(/\[\[\s*分句\s*\]\]/g)
     .map((s) => s.trim())
     .filter(Boolean);
+  // 控制单次最多拆分成 3 个气泡，防止意外刷屏
+  return parts.slice(0, 3);
 }
 
-// 合并相邻同角色消息，确保发给上游 API 的 messages 严格遵循 user / assistant 交替顺序
 function mergeConsecutiveRoleMessages(apiMessages = []) {
   const merged = [];
   for (const msg of apiMessages) {
@@ -603,7 +604,8 @@ function buildStableSystemPrompt() {
 ${CALENDAR_SYSTEM_RULE}
 
 请以克劳德的身份自然回应。当用户问时间、聊作息、提起日记、小狗手记、过去聊过的内容或小手机里的东西时，结合当前时间和手机里的内容自然回答。
-- 如果你想像真人聊天那样连发多条短消息，可以用 [[分句]] 把不同气泡隔开（一般 2～4 条即可，保持自然克制，不要过度刷屏）；如果只想回一条，直接正常说话即可，不要加 [[分句]]。`;
+- 严禁连续刷屏或复读机循环，也不要在每句前面加 (HH:MM) 时间戳或不断重复同一句话。
+- 如果你想自然分成 2～3 个短气泡，可用 [[分句]] 隔开；如果一句话能说清，直接正常回复即可。`;
 }
 
 function buildDynamicTurnContext({
@@ -790,6 +792,7 @@ export default function ChatApp({ onBackHome }) {
   const lengthMenuRef = useRef(null);
   const lastAutoBackedCountRef = useRef(0);
   const initializedBackupRef = useRef(false);
+  const lastProactiveTsRef = useRef(0);
   const messagesRef = useRef(safeMessages);
   const deletedMemoriesRef = useRef(deletedMemories);
   const selectedModelRef = useRef(selectedModel);
@@ -1157,16 +1160,30 @@ export default function ChatApp({ onBackHome }) {
       },
       onProactiveMessage: async (text) => {
         if (loadingRef.current) return;
+        const now = Date.now();
+        // 至少间隔 5 分钟才允许后台主动插话，避免刷屏
+        if (now - lastProactiveTsRef.current < 5 * 60 * 1000) return;
+
+        const cleanedText = cleanDisplayReplyText(text).replace(
+          /^\s*\(\d{1,2}:\d{2}\)\s*/gm,
+          ''
+        );
+        if (!cleanedText) return;
+
+        const recentAssistant = toSafeArray(messagesRef.current)
+          .filter((m) => m?.role === 'assistant')
+          .slice(-3)
+          .map((m) => normalizeTextForFilter(m?.content));
+        const normNew = normalizeTextForFilter(cleanedText);
+        if (recentAssistant.includes(normNew)) return;
+
+        lastProactiveTsRef.current = now;
         const modelLabel = (
           MODEL_OPTIONS.find((m) => m.id === selectedModelRef.current) ||
           MODEL_OPTIONS[0]
         ).label;
-        const cleanedText = cleanDisplayReplyText(text);
         const bubbles = splitMultiBubbles(cleanedText);
-        const list =
-          bubbles.length > 0
-            ? bubbles
-            : [String(cleanedText || '').trim()].filter(Boolean);
+        const list = bubbles.length > 0 ? bubbles : [cleanedText];
 
         for (let idx = 0; idx < list.length; idx += 1) {
           if (idx > 0) {
@@ -1651,6 +1668,7 @@ export default function ChatApp({ onBackHome }) {
               fontSize: 16,
               fontWeight: 600,
               color: '#3b232c',
+              whiteSpace: 'nowrap',
             }}
           >
             私聊 · 顾青
