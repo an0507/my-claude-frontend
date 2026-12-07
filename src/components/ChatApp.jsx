@@ -28,8 +28,6 @@ import { attachProactiveCalendarWatcher } from '../utils/proactiveCalendarWatche
 
 const DIARY_STORAGE_KEY =
   STORAGE_KEYS.DIARY_ENTRIES || 'claude_diary_entries_v1';
-const DELETED_MEMORIES_KEY =
-  STORAGE_KEYS.DELETED_MEMORIES || 'claude_deleted_memories_v1';
 
 const MAX_WINDOW_HISTORY_MESSAGES = 200;
 const MAX_IMAGE_DIMENSION = 1280;
@@ -303,26 +301,6 @@ function normalizeTextForFilter(str = '') {
     .replace(/\r\n/g, '\n')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-function isMessageDeletedInMemory(content = '', deletedMemories = []) {
-  const normMsg = normalizeTextForFilter(content);
-  if (
-    !normMsg ||
-    !Array.isArray(deletedMemories) ||
-    deletedMemories.length === 0
-  ) {
-    return false;
-  }
-  return deletedMemories.some((entry) => {
-    const raw =
-      typeof entry === 'string'
-        ? entry
-        : entry?.content ?? entry?.text ?? '';
-    const normTarget = normalizeTextForFilter(raw);
-    if (!normTarget || normTarget.length < 2) return false;
-    return normMsg === normTarget || normMsg.includes(normTarget);
-  });
 }
 
 function recoverLegacyMessages() {
@@ -611,15 +589,12 @@ ${CALENDAR_SYSTEM_RULE}
 
 function buildDynamicTurnContext({
   currentMessages = [],
-  deletedMemories = [],
   selectedModel,
   responseLength,
   hasBackupSnapshot,
   nowDate = new Date(),
 }) {
-  const safeCurrent = toSafeArray(currentMessages).filter(
-    (m) => !isMessageDeletedInMemory(m?.content, deletedMemories)
-  );
+  const safeCurrent = toSafeArray(currentMessages);
   const windowList = selectCycleMessages(safeCurrent, nowDate);
   const currentTimeStr = formatCurrentClock(nowDate);
   const diaryList = readStorageJSON(DIARY_STORAGE_KEY, []);
@@ -638,7 +613,6 @@ async function streamChatOnce({
   system,
   model,
   maxTokens,
-  deletedMemories = [],
   onChunk,
   onChannel,
 }) {
@@ -650,7 +624,6 @@ async function streamChatOnce({
       system,
       model,
       maxTokens,
-      deletedMemories,
     }),
   });
 
@@ -698,9 +671,6 @@ export default function ChatApp({ onBackHome }) {
     if (primary.length > 0) return primary;
     return recoverLegacyMessages();
   });
-  const [deletedMemories, setDeletedMemories] = useState(() =>
-    toSafeArray(readStorageJSON(DELETED_MEMORIES_KEY, []))
-  );
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIndices, setSelectedIndices] = useState([]);
   const [selectedModel, setSelectedModel] = useState(() => {
@@ -760,10 +730,8 @@ export default function ChatApp({ onBackHome }) {
   const initializedBackupRef = useRef(false);
   const lastProactiveTsRef = useRef(0);
   const serverSyncTimerRef = useRef(null);
-  const loadedFromBackendRef = useRef(false);
 
   const messagesRef = useRef(safeMessages);
-  const deletedMemoriesRef = useRef(deletedMemories);
   const selectedModelRef = useRef(selectedModel);
   const lengthLabelRef = useRef(currentLengthObj.label);
   const maxTokensRef = useRef(currentLengthObj.maxTokens || 1024);
@@ -771,14 +739,13 @@ export default function ChatApp({ onBackHome }) {
   const loadingRef = useRef(loading);
 
   messagesRef.current = safeMessages;
-  deletedMemoriesRef.current = deletedMemories;
   selectedModelRef.current = selectedModel;
   lengthLabelRef.current = currentLengthObj.label;
   maxTokensRef.current = currentLengthObj.maxTokens || 1024;
   hasBackupRef.current = Boolean(backupSnapshot);
   loadingRef.current = loading;
 
-  // 页面加载时从后端拉取已保存的聊天记录与图片地址，防止刷新后丢失
+  // 页面加载时从后端拉取已保存的聊天记录与图片地址，仅在本地为空时恢复，避免覆盖新消息
   useEffect(() => {
     let active = true;
     (async () => {
@@ -790,11 +757,10 @@ export default function ChatApp({ onBackHome }) {
           normalizeMessageForPersistence(m, { stripLargeImage: false })
         );
         if (!active) return;
-        loadedFromBackendRef.current = true;
         if (serverMsgs.length > 0) {
           setMessages((prev) => {
             const localList = toSafeArray(prev);
-            return serverMsgs.length >= localList.length ? serverMsgs : localList;
+            return localList.length === 0 ? serverMsgs : localList;
           });
         }
       } catch {
@@ -1098,10 +1064,6 @@ export default function ChatApp({ onBackHome }) {
   }, [messages]);
 
   useEffect(() => {
-    writeStorageJSON(DELETED_MEMORIES_KEY, toSafeArray(deletedMemories));
-  }, [deletedMemories]);
-
-  useEffect(() => {
     if (!AUTO_BACKUP_CONFIG.ENABLED) return;
     const step = AUTO_BACKUP_CONFIG.EVERY_N_MESSAGES || 40;
     const list = toSafeArray(messages);
@@ -1148,13 +1110,6 @@ export default function ChatApp({ onBackHome }) {
         } catch {
           // 忽略解析异常
         }
-      } else if (e.key === DELETED_MEMORIES_KEY) {
-        try {
-          const parsed = e.newValue ? JSON.parse(e.newValue) : [];
-          setDeletedMemories(toSafeArray(parsed));
-        } catch {
-          // 忽略解析异常
-        }
       }
     }
     window.addEventListener('storage', handleStorageChange);
@@ -1168,7 +1123,7 @@ export default function ChatApp({ onBackHome }) {
           selectCycleMessages(messagesRef.current, new Date())
             .filter(
               (m) =>
-                !isMessageDeletedInMemory(m?.content, deletedMemoriesRef.current)
+                typeof m?.content === 'string' && m.content.trim().length > 0
             )
             .map(({ role, content }) => ({
               role,
@@ -1182,7 +1137,6 @@ export default function ChatApp({ onBackHome }) {
           system: sys,
           model: selectedModelRef.current,
           maxTokens: maxTokensRef.current,
-          deletedMemories: deletedMemoriesRef.current,
           onChunk,
         });
       },
@@ -1282,35 +1236,9 @@ export default function ChatApp({ onBackHome }) {
   function confirmDeleteSelectedMessages() {
     if (loading || selectedIndices.length === 0) return;
     const indexSet = new Set(selectedIndices);
-    const removedItems = safeMessages.filter((_, idx) => indexSet.has(idx));
+    const removedCount = selectedIndices.length;
     const remainingMessages = safeMessages.filter((_, idx) => !indexSet.has(idx));
 
-    const newMemoryRecords = removedItems
-      .filter((item) => typeof item?.content === 'string' && item.content.trim())
-      .map((item) => ({
-        role: item.role || 'assistant',
-        content: item.content.trim(),
-        deletedAt: Date.now(),
-      }));
-
-    const existingNorms = new Set(
-      toSafeArray(deletedMemories).map((d) =>
-        normalizeTextForFilter(
-          typeof d === 'string' ? d : d?.content ?? d?.text ?? ''
-        )
-      )
-    );
-
-    const mergedDeleted = [...toSafeArray(deletedMemories)];
-    for (const rec of newMemoryRecords) {
-      const norm = normalizeTextForFilter(rec.content);
-      if (norm && !existingNorms.has(norm)) {
-        existingNorms.add(norm);
-        mergedDeleted.push(rec);
-      }
-    }
-
-    setDeletedMemories(mergedDeleted);
     setMessages(remainingMessages);
     setSelectedIndices([]);
     setSelectMode(false);
@@ -1328,9 +1256,7 @@ export default function ChatApp({ onBackHome }) {
       }).catch(() => {});
     }
 
-    setBackupNotice(
-      `已删除 ${removedItems.length} 条记录，并同步从后台记忆中剔除`
-    );
+    setBackupNotice(`已删除 ${removedCount} 条聊天记录`);
   }
 
   function clearMessages() {
@@ -1447,7 +1373,6 @@ export default function ChatApp({ onBackHome }) {
     const systemPromptText = buildStableSystemPrompt();
     const dynamicContext = buildDynamicTurnContext({
       currentMessages: nextMessages,
-      deletedMemories: deletedMemoriesRef.current,
       selectedModel: modelIdNow,
       responseLength: lengthLabelRef.current,
       hasBackupSnapshot: hasBackupRef.current,
@@ -1455,26 +1380,26 @@ export default function ChatApp({ onBackHome }) {
     });
 
     const cycleMessages = selectCycleMessages(nextMessages, nowDate);
-    const filteredApiMessages = cycleMessages.filter(
-      (m, idx) =>
-        idx === cycleMessages.length - 1 ||
-        !isMessageDeletedInMemory(m?.content, deletedMemoriesRef.current)
-    );
 
-    const baseApiMessages = filteredApiMessages.map(
-      ({ role, content, image, timestamp }, idx) => {
-        const isLastMsg = idx === filteredApiMessages.length - 1;
+    const baseApiMessages = cycleMessages
+      .map(({ role, content, image, timestamp }, idx) => {
+        const isLastMsg = idx === cycleMessages.length - 1;
         const timeLabel = formatMessageTime(timestamp, nowDate);
         const prefix = role === 'user' ? `[${timeLabel}] ` : '';
         const hasAnyImage = Boolean(
           image?.base64 || resolveImageDisplaySrc(image)
         );
-        const textBody =
-          content && content.trim()
-            ? content.trim()
-            : hasAnyImage
-            ? '看看这张图片'
-            : '';
+        const rawBody = typeof content === 'string' ? content.trim() : '';
+
+        if (role === 'assistant' && !rawBody) {
+          return null;
+        }
+
+        const textBody = rawBody
+          ? rawBody
+          : hasAnyImage
+          ? '看看这张图片'
+          : '';
         let composedText = `${prefix}${textBody}`.trim();
 
         if (!isLastMsg && role === 'user' && hasAnyImage) {
@@ -1497,12 +1422,9 @@ export default function ChatApp({ onBackHome }) {
           }
         }
 
-        return {
-          role,
-          content: composedText,
-        };
-      }
-    );
+        return composedText ? { role, content: composedText } : null;
+      })
+      .filter(Boolean);
 
     const normalizedApiMessages = mergeConsecutiveRoleMessages(baseApiMessages);
 
@@ -1533,7 +1455,6 @@ export default function ChatApp({ onBackHome }) {
         system: systemPromptText,
         model: modelIdNow,
         maxTokens: maxTokensNow,
-        deletedMemories: deletedMemoriesRef.current,
         onChannel: (ch) => {
           activeChannel = ch;
           updateLastAssistantContent(undefined, ch);
@@ -1583,7 +1504,6 @@ export default function ChatApp({ onBackHome }) {
           system: systemPromptText,
           model: modelIdNow,
           maxTokens: maxTokensNow,
-          deletedMemories: deletedMemoriesRef.current,
           onChannel: (ch) => {
             activeChannel = ch;
             updateLastAssistantContent(undefined, ch);
@@ -1844,7 +1764,7 @@ export default function ChatApp({ onBackHome }) {
           }}
         >
           <span>
-            点击消息选中要删除的内容（已选 {selectedIndices.length} 条，删后同步剔除记忆）
+            点击消息选中要删除的内容（已选 {selectedIndices.length} 条）
           </span>
           <button
             type="button"
@@ -2950,4 +2870,4 @@ export default function ChatApp({ onBackHome }) {
       />
     </div>
   );
-}
+                   }
