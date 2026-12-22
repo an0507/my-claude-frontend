@@ -730,6 +730,8 @@ export default function ChatApp({ onBackHome }) {
   const initializedBackupRef = useRef(false);
   const lastProactiveTsRef = useRef(0);
   const serverSyncTimerRef = useRef(null);
+  const hydratedFromServerRef = useRef(false);
+  const skipNextServerSyncRef = useRef(false);
 
   const messagesRef = useRef(safeMessages);
   const selectedModelRef = useRef(selectedModel);
@@ -745,7 +747,7 @@ export default function ChatApp({ onBackHome }) {
   hasBackupRef.current = Boolean(backupSnapshot);
   loadingRef.current = loading;
 
-  // 页面加载时从后端拉取已保存的聊天记录与图片地址，仅在本地为空时恢复，避免覆盖新消息
+  // 页面加载时从后端拉取已保存的聊天记录；若本地为空或服务端明显比本地长，则以服务端为准
   useEffect(() => {
     let active = true;
     (async () => {
@@ -760,11 +762,22 @@ export default function ChatApp({ onBackHome }) {
         if (serverMsgs.length > 0) {
           setMessages((prev) => {
             const localList = toSafeArray(prev);
-            return localList.length === 0 ? serverMsgs : localList;
+            if (
+              localList.length === 0 ||
+              serverMsgs.length > localList.length * 1.5
+            ) {
+              skipNextServerSyncRef.current = true;
+              return serverMsgs;
+            }
+            return localList;
           });
         }
       } catch {
         // 离线或后端未就绪时保留本地记录
+      } finally {
+        if (active) {
+          hydratedFromServerRef.current = true;
+        }
       }
     })();
     return () => {
@@ -1045,6 +1058,12 @@ export default function ChatApp({ onBackHome }) {
       }
     }
 
+    if (!hydratedFromServerRef.current) return;
+    if (skipNextServerSyncRef.current) {
+      skipNextServerSyncRef.current = false;
+      return;
+    }
+
     if (serverSyncTimerRef.current) {
       clearTimeout(serverSyncTimerRef.current);
     }
@@ -1052,7 +1071,10 @@ export default function ChatApp({ onBackHome }) {
       fetch(`${BACKEND_URL}/api/chat-history`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: lightweightList }),
+        body: JSON.stringify({
+          messages: lightweightList,
+          force: lightweightList.length === 0,
+        }),
       }).catch(() => {});
     }, 500);
 
@@ -1105,6 +1127,7 @@ export default function ChatApp({ onBackHome }) {
           const parsed = e.newValue ? JSON.parse(e.newValue) : [];
           const nextList = toSafeArray(parsed);
           if (nextList.length > 0) {
+            skipNextServerSyncRef.current = true;
             setMessages(nextList);
           }
         } catch {
@@ -1252,7 +1275,7 @@ export default function ChatApp({ onBackHome }) {
       fetch(`${BACKEND_URL}/api/chat-history`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: [] }),
+        body: JSON.stringify({ messages: [], force: true }),
       }).catch(() => {});
     }
 
@@ -1274,7 +1297,7 @@ export default function ChatApp({ onBackHome }) {
     fetch(`${BACKEND_URL}/api/chat-history`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: [] }),
+      body: JSON.stringify({ messages: [], force: true }),
     }).catch(() => {});
     setManagerOpen(false);
   }
@@ -1287,6 +1310,7 @@ export default function ChatApp({ onBackHome }) {
     ) {
       return;
     }
+    skipNextServerSyncRef.current = true;
     setMessages(backupSnapshot.messages);
     setSelectedIndices([]);
     setSelectMode(false);
@@ -2870,4 +2894,4 @@ export default function ChatApp({ onBackHome }) {
       />
     </div>
   );
-                   }
+}
