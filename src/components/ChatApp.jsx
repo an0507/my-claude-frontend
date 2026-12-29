@@ -692,6 +692,7 @@ export default function ChatApp({ onBackHome }) {
   const [draftImage, setDraftImage] = useState(null);
   const [imageProcessing, setImageProcessing] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [backupNotice, setBackupNotice] = useState('');
 
   const [quotesModalOpen, setQuotesModalOpen] = useState(false);
@@ -746,6 +747,52 @@ export default function ChatApp({ onBackHome }) {
   maxTokensRef.current = currentLengthObj.maxTokens || 1024;
   hasBackupRef.current = Boolean(backupSnapshot);
   loadingRef.current = loading;
+
+  async function syncNowToBackend(force = false, { silent = false } = {}) {
+    const list = toSafeArray(messagesRef.current);
+    if (list.length === 0 && !force) return null;
+
+    const lightweightList = list.map((m) =>
+      normalizeMessageForPersistence(m, { stripLargeImage: false })
+    );
+
+    if (!silent) setSyncing(true);
+    try {
+      const resp = await fetch(`${BACKEND_URL}/api/chat-history`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: lightweightList, force }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        if (!silent) {
+          setBackupNotice(`同步失败：${data?.error || resp.status}`);
+        }
+        return null;
+      }
+      if (data?.blocked) {
+        if (!silent) {
+          setBackupNotice(
+            '后端防覆盖锁拦截了本次同步（可再次点“同步后端”强制覆盖）'
+          );
+        }
+        return data;
+      }
+      if (!silent) {
+        setBackupNotice(
+          `已同步到后端（${data?.count ?? lightweightList.length} 条）`
+        );
+      }
+      return data;
+    } catch (err) {
+      if (!silent) {
+        setBackupNotice(`同步异常：${err?.message || '网络错误'}`);
+      }
+      return null;
+    } finally {
+      if (!silent) setSyncing(false);
+    }
+  }
 
   // 页面加载时从后端拉取已保存的聊天记录；若本地为空或服务端明显比本地长，则以服务端为准
   useEffect(() => {
@@ -1068,14 +1115,7 @@ export default function ChatApp({ onBackHome }) {
       clearTimeout(serverSyncTimerRef.current);
     }
     serverSyncTimerRef.current = setTimeout(() => {
-      fetch(`${BACKEND_URL}/api/chat-history`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: lightweightList,
-          force: lightweightList.length === 0,
-        }),
-      }).catch(() => {});
+      syncNowToBackend(false, { silent: true });
     }, 500);
 
     return () => {
@@ -1753,6 +1793,28 @@ export default function ChatApp({ onBackHome }) {
           </button>
           <button
             type="button"
+            onClick={() => syncNowToBackend(true)}
+            disabled={loading || syncing || safeMessages.length === 0}
+            style={{
+              padding: '6px 10px',
+              fontSize: 12,
+              fontWeight: 600,
+              borderRadius: 999,
+              border: '1px solid #f0cedb',
+              background: syncing ? '#ffe4ee' : '#ffffff',
+              color: loading || syncing || safeMessages.length === 0 ? '#c4a4b0' : '#be185d',
+              cursor:
+                loading || syncing || safeMessages.length === 0
+                  ? 'not-allowed'
+                  : 'pointer',
+              transition: 'all 0.15s ease',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {syncing ? '同步中…' : '同步后端'}
+          </button>
+          <button
+            type="button"
             onClick={() => setManagerOpen(true)}
             disabled={loading}
             style={{
@@ -1815,7 +1877,7 @@ export default function ChatApp({ onBackHome }) {
         </div>
       )}
 
-      {/* 自动备份状态提示 */}
+      {/* 自动备份 / 同步状态提示 */}
       {backupNotice && (
         <div
           style={{
