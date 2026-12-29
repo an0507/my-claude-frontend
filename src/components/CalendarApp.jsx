@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const MOODS = [
   { id: "happy", kaomoji: "ʚ˃ ᵕ ˂ɞ", label: "开心/幸福", bg: "#fff3e6", color: "#9a5b13" },
@@ -9,9 +9,30 @@ const MOODS = [
 ];
 
 const STORAGE_KEY = "my_claude_calendar_v2";
+const API_BASE = (
+  import.meta?.env?.VITE_API_BASE ||
+  "https://my-claude-backend.onrender.com"
+).replace(/\/+$/, "");
+const CALENDAR_SYNC_URL = `${API_BASE}/api/calendar-sync`;
 
 export function notifyCalendarUpdated(detail) {
   window.dispatchEvent(new CustomEvent("calendar:updated", { detail }));
+}
+
+async function pushCalendarSnapshot(snapshot, latestMoodEvent = null) {
+  try {
+    await fetch(CALENDAR_SYNC_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        snapshot,
+        latestMoodEvent,
+        updatedAt: Date.now(),
+      }),
+    });
+  } catch {
+    // 离线或网络抖动不影响本地 localStorage
+  }
 }
 
 function getEventColorStyle(ev) {
@@ -182,8 +203,25 @@ export default function CalendarApp({ onBackHome }) {
   const [eventInput, setEventInput] = useState("");
   const [eventTag, setEventTag] = useState("重要");
 
+  const didMountRef = useRef(false);
+  const pendingMoodEventRef = useRef(null);
+
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      pushCalendarSnapshot(data, null);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      const moodEvent = pendingMoodEventRef.current;
+      pendingMoodEventRef.current = null;
+      pushCalendarSnapshot(data, moodEvent);
+    }, 800);
+
+    return () => clearTimeout(timer);
   }, [data]);
 
   const resetMoodForm = () => {
@@ -250,13 +288,16 @@ export default function CalendarApp({ onBackHome }) {
     });
   }, [monthCursor, data.periodDays, data.days, cycle.predicted, today]);
 
-  const handleSaveMood = () => {
+  const handleSaveMood = useCallback(() => {
     if (!moodDraft) return;
     const cleanTime = (timeDraft || "").trim() || getCurrentTimeHHMM();
     const cleanNote = noteDraft.trim();
+    const moodObj = MOODS.find((item) => item.id === moodDraft);
 
     setData((prev) => {
       const old = normalizeDayRecord(prev.days[selectedKey]);
+      const newLogId = `mood_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
       const nextLogs = editingLogId
         ? old.moodLogs.map((item) =>
             item.id === editingLogId
@@ -266,12 +307,25 @@ export default function CalendarApp({ onBackHome }) {
         : [
             ...old.moodLogs,
             {
-              id: `mood_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              id: newLogId,
               moodId: moodDraft,
               time: cleanTime,
               note: cleanNote,
             },
           ];
+
+      if (!editingLogId) {
+        pendingMoodEventRef.current = {
+          id: newLogId,
+          dateKey: selectedKey,
+          time: cleanTime,
+          moodId: moodDraft,
+          moodLabel: moodObj?.label || moodDraft,
+          kaomoji: moodObj?.kaomoji || "",
+          note: cleanNote,
+          createdAt: Date.now(),
+        };
+      }
 
       return {
         ...prev,
@@ -286,7 +340,7 @@ export default function CalendarApp({ onBackHome }) {
     });
 
     resetMoodForm();
-  };
+  }, [moodDraft, timeDraft, noteDraft, selectedKey, editingLogId]);
 
   const handleStartEditLog = (log) => {
     setEditingLogId(log.id);
