@@ -40,6 +40,67 @@ function toSafeArray(val) {
   return Array.isArray(val) ? val : [];
 }
 
+function getMessageKey(msg, fallbackIdx = 0) {
+  if (!msg || typeof msg !== 'object') return `msg_${fallbackIdx}`;
+  if (msg.id) return String(msg.id);
+  const ts = Number(msg.timestamp || msg.createdAt || 0);
+  const role = msg.role || 'unknown';
+  const head =
+    typeof msg.content === 'string' ? msg.content.slice(0, 24) : '';
+  return ts ? `${role}_${ts}_${head}` : `${role}_${fallbackIdx}`;
+}
+
+function getMessageFingerprint(msg) {
+  const role = msg?.role || '';
+  const ts = Number(msg?.timestamp || msg?.createdAt || 0);
+  const content =
+    typeof msg?.content === 'string'
+      ? msg.content
+      : JSON.stringify(msg?.content || '');
+  return `${role}|${ts}|${content.slice(0, 80)}`;
+}
+
+function mergeMessageLists(localList = [], serverList = []) {
+  const local = toSafeArray(localList);
+  const server = toSafeArray(serverList);
+  if (server.length === 0) return local;
+  if (local.length === 0) return server;
+
+  const map = new Map();
+  const put = (msg, idx) => {
+    if (!msg || typeof msg !== 'object') return;
+    const key = msg.id ? `id:${msg.id}` : `fp:${getMessageFingerprint(msg)}`;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, { msg, order: idx });
+      return;
+    }
+    const existingLen =
+      typeof existing.msg?.content === 'string' ? existing.msg.content.length : 0;
+    const nextLen = typeof msg?.content === 'string' ? msg.content.length : 0;
+    const existingImg = existing.msg?.image?.url || '';
+    const nextImg = msg?.image?.url || '';
+    if (nextLen >= existingLen || (nextImg && !existingImg)) {
+      map.set(key, {
+        msg: { ...existing.msg, ...msg },
+        order: Math.min(existing.order, idx),
+      });
+    }
+  };
+
+  server.forEach((m, i) => put(m, i));
+  local.forEach((m, i) => put(m, server.length + i));
+
+  return Array.from(map.values())
+    .sort((a, b) => {
+      const ta = Number(a.msg?.timestamp || a.msg?.createdAt || 0);
+      const tb = Number(b.msg?.timestamp || b.msg?.createdAt || 0);
+      if (ta && tb && ta !== tb) return ta - tb;
+      return a.order - b.order;
+    })
+    .map((x) => x.msg);
+}
+
 function resolveImageDisplaySrc(imageObj) {
   if (!imageObj || typeof imageObj !== 'object') return '';
   if (typeof imageObj.previewUrl === 'string' && imageObj.previewUrl.trim()) {
@@ -71,7 +132,10 @@ function normalizeMessageForPersistence(msg, { stripLargeImage = false } = {}) {
     if (backendPath) {
       copy.image = {
         url: backendPath,
-        previewUrl: displaySrc || `${BACKEND_URL}${backendPath}`,
+        previewUrl:
+          displaySrc && !displaySrc.startsWith('data:')
+            ? displaySrc
+            : `${BACKEND_URL}${backendPath}`,
         mediaType: copy.image.mediaType || 'image/jpeg',
       };
     } else if (stripLargeImage) {
@@ -748,12 +812,15 @@ export default function ChatApp({ onBackHome }) {
   hasBackupRef.current = Boolean(backupSnapshot);
   loadingRef.current = loading;
 
-  async function syncNowToBackend(force = false, { silent = false } = {}) {
+  async function syncNowToBackend(
+    force = false,
+    { silent = false, waitGitHub = false } = {}
+  ) {
     const list = toSafeArray(messagesRef.current);
     if (list.length === 0 && !force) return null;
 
     const lightweightList = list.map((m) =>
-      normalizeMessageForPersistence(m, { stripLargeImage: false })
+      normalizeMessageForPersistence(m, { stripLargeImage: true })
     );
 
     if (!silent) setSyncing(true);
@@ -761,7 +828,11 @@ export default function ChatApp({ onBackHome }) {
       const resp = await fetch(`${BACKEND_URL}/api/chat-history`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: lightweightList, force }),
+        body: JSON.stringify({
+          messages: lightweightList,
+          force,
+          waitGitHub,
+        }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -779,8 +850,13 @@ export default function ChatApp({ onBackHome }) {
         return data;
       }
       if (!silent) {
+        const ghText = waitGitHub
+          ? data?.githubResult?.synced
+            ? ' + GitHub'
+            : '（本地已存，GitHub 待同步）'
+          : '';
         setBackupNotice(
-          `已同步到后端（${data?.count ?? lightweightList.length} 条）`
+          `已同步到后端（${data?.count ?? lightweightList.length} 条${ghText}）`
         );
       }
       return data;
@@ -794,7 +870,7 @@ export default function ChatApp({ onBackHome }) {
     }
   }
 
-  // 页面加载时从后端拉取已保存的聊天记录；若本地为空或服务端明显比本地长，则以服务端为准
+  // 页面加载时拉取后端聊天记录，与本地按 id/指纹合并，补回主动消息
   useEffect(() => {
     let active = true;
     (async () => {
@@ -805,20 +881,16 @@ export default function ChatApp({ onBackHome }) {
         const serverMsgs = toSafeArray(data?.messages).map((m) =>
           normalizeMessageForPersistence(m, { stripLargeImage: false })
         );
-        if (!active) return;
-        if (serverMsgs.length > 0) {
-          setMessages((prev) => {
-            const localList = toSafeArray(prev);
-            if (
-              localList.length === 0 ||
-              serverMsgs.length > localList.length * 1.5
-            ) {
-              skipNextServerSyncRef.current = true;
-              return serverMsgs;
-            }
-            return localList;
-          });
-        }
+        if (!active || serverMsgs.length === 0) return;
+
+        setMessages((prev) => {
+          const localList = toSafeArray(prev);
+          const merged = mergeMessageLists(localList, serverMsgs);
+          if (merged.length !== localList.length) {
+            skipNextServerSyncRef.current = true;
+          }
+          return merged;
+        });
       } catch {
         // 离线或后端未就绪时保留本地记录
       } finally {
@@ -1092,17 +1164,10 @@ export default function ChatApp({ onBackHome }) {
       // 忽略备份写入异常
     }
 
-    const lightweightList = list.map((m) =>
-      normalizeMessageForPersistence(m, { stripLargeImage: false })
-    );
     try {
-      writeStorageJSON(STORAGE_KEYS.MESSAGES, lightweightList);
+      writeStorageJSON(STORAGE_KEYS.MESSAGES, compactList);
     } catch {
-      try {
-        writeStorageJSON(STORAGE_KEYS.MESSAGES, compactList);
-      } catch {
-        // 避免存储满导致报错
-      }
+      // 避免存储满导致报错
     }
 
     if (!hydratedFromServerRef.current) return;
@@ -1168,7 +1233,7 @@ export default function ChatApp({ onBackHome }) {
           const nextList = toSafeArray(parsed);
           if (nextList.length > 0) {
             skipNextServerSyncRef.current = true;
-            setMessages(nextList);
+            setMessages((prev) => mergeMessageLists(prev, nextList));
           }
         } catch {
           // 忽略解析异常
@@ -1233,13 +1298,15 @@ export default function ChatApp({ onBackHome }) {
           if (idx > 0) {
             await sleep(500);
           }
+          const ts = Date.now() + idx;
           setMessages((prev) => [
             ...toSafeArray(prev),
             {
+              id: `local_proactive_${ts}_${idx}`,
               role: 'assistant',
               content: list[idx],
               modelLabel,
-              timestamp: Date.now() + idx,
+              timestamp: ts,
             },
           ]);
         }
@@ -1417,6 +1484,7 @@ export default function ChatApp({ onBackHome }) {
     const maxTokensNow = maxTokensRef.current;
 
     const userMessage = {
+      id: `user_${nowTs}`,
       role: 'user',
       content: cleanText,
       ...(pendingImage
@@ -1495,6 +1563,7 @@ export default function ChatApp({ onBackHome }) {
     const messagesWithPlaceholder = [
       ...nextMessages,
       {
+        id: `assistant_${nowTs}`,
         role: 'assistant',
         content: '',
         modelLabel: modelObjNow.label,
@@ -1606,14 +1675,16 @@ export default function ChatApp({ onBackHome }) {
       for (let idx = 0; idx < restBubbles.length; idx += 1) {
         await sleep(500);
         const bubbleText = restBubbles[idx];
+        const ts = Date.now() + idx + 1;
         setMessages((prev) => [
           ...toSafeArray(prev),
           {
+            id: `assistant_${ts}_${idx}`,
             role: 'assistant',
             content: bubbleText,
             modelLabel: modelObjNow.label,
             channelName: activeChannel,
-            timestamp: Date.now() + idx + 1,
+            timestamp: ts,
           },
         ]);
       }
@@ -1793,7 +1864,7 @@ export default function ChatApp({ onBackHome }) {
           </button>
           <button
             type="button"
-            onClick={() => syncNowToBackend(true)}
+            onClick={() => syncNowToBackend(true, { waitGitHub: true })}
             disabled={loading || syncing || safeMessages.length === 0}
             style={{
               padding: '6px 10px',
@@ -1802,7 +1873,10 @@ export default function ChatApp({ onBackHome }) {
               borderRadius: 999,
               border: '1px solid #f0cedb',
               background: syncing ? '#ffe4ee' : '#ffffff',
-              color: loading || syncing || safeMessages.length === 0 ? '#c4a4b0' : '#be185d',
+              color:
+                loading || syncing || safeMessages.length === 0
+                  ? '#c4a4b0'
+                  : '#be185d',
               cursor:
                 loading || syncing || safeMessages.length === 0
                   ? 'not-allowed'
@@ -1950,7 +2024,7 @@ export default function ChatApp({ onBackHome }) {
             const imgSrc = resolveImageDisplaySrc(m?.image);
             return (
               <div
-                key={i}
+                key={getMessageKey(m, i)}
                 onClick={() => toggleMessageSelection(i)}
                 style={{
                   display: 'flex',
